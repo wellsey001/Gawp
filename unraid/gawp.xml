@@ -1,17 +1,17 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>gawp</Name>
-  <Repository>ghcr.io/wellsey001/gawp:latest</Repository>
-  <Registry>https://github.com/wellsey001/gawp/pkgs/container/gawp</Registry>
+  <Repository>ghcr.io/wellsey001/Gawp:latest</Repository>
+  <Registry>https://github.com/wellsey001/Gawp/pkgs/container/gawp</Registry>
   <Network>bridge</Network>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Support>https://github.com/wellsey001/gawp</Support>
-  <Project>https://github.com/wellsey001/gawp</Project>
+  <Support>https://github.com/wellsey001/Gawp</Support>
+  <Project>https://github.com/wellsey001/Gawp</Project>
   <Overview>Gawp: a self-hosted media server with library management built in.</Overview>
   <Category>MediaServer:Video</Category>
   <WebUI>http://[IP]:[PORT:8420]/</WebUI>
-  <Icon>https://raw.githubusercontent.com/wellsey001/gawp/main/web/logo.svg</Icon>
+  <Icon>https://raw.githubusercontent.com/wellsey001/Gawp/main/web/icon-512.png</Icon>
   <ExtraParams>--user 99:100</ExtraParams>
   <Config Name="Web UI port" Target="8420" Default="8420" Mode="tcp" Description="Port for the web interface" Type="Port" Display="always" Required="true" Mask="false">8420</Config>
   <Config Name="Config" Target="/config" Default="/mnt/user/appdata/gawp" Mode="rw" Description="Database and image cache" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/gawp</Config>

@@ -1,3 +1,5 @@
+<img src="web/icon.svg" width="120" alt="Gawp logo: a yellow face with TV-screen eyes, drooling">
+
 # Gawp
 
 A self-hosted media server with library management built in, so there's no separate Sonarr/Radarr/Jellyseerr stack to run. Named for what you do at the telly.
