@@ -1,4 +1,4 @@
-// Telly server: JSON API + web UI + image cache. No external dependencies.
+// Gawp server: JSON API + web UI + image cache. No external dependencies.
 import http from 'node:http';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -14,10 +14,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.join(__dirname, '..', 'web');
 const VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).version;
 
-const DATA_DIR = path.resolve(process.env.TELLY_DATA || './data');
-const PORT = Number(process.env.TELLY_PORT || 8420);
-const HOST = process.env.TELLY_HOST || '0.0.0.0';
-const BROWSE_ROOT = path.resolve(process.env.TELLY_BROWSE_ROOT || '/');
+const DATA_DIR = path.resolve(process.env.GAWP_DATA || './data');
+const PORT = Number(process.env.GAWP_PORT || 8420);
+const HOST = process.env.GAWP_HOST || '0.0.0.0';
+const BROWSE_ROOT = path.resolve(process.env.GAWP_BROWSE_ROOT || '/');
 const IMAGE_CACHE = path.join(DATA_DIR, 'cache', 'images');
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
@@ -452,9 +452,9 @@ function scheduleScans() {
 }
 
 server.listen(PORT, HOST, () => {
-  log(`Telly ${VERSION} listening on http://${HOST}:${PORT} (data: ${DATA_DIR})`);
+  log(`Gawp ${VERSION} listening on http://${HOST}:${PORT} (data: ${DATA_DIR})`);
   scheduleScans();
-  if (process.env.TELLY_SCAN_ON_START !== '0') requestScan(ctx);
+  if (process.env.GAWP_SCAN_ON_START !== '0') requestScan(ctx);
 });
 
 for (const sig of ['SIGINT', 'SIGTERM']) {

@@ -9,9 +9,9 @@ COPY src ./src
 COPY web ./web
 
 ENV NODE_ENV=production \
-    TELLY_DATA=/config \
-    TELLY_PORT=8420 \
-    TELLY_BROWSE_ROOT=/media
+    GAWP_DATA=/config \
+    GAWP_PORT=8420 \
+    GAWP_BROWSE_ROOT=/media
 
 VOLUME ["/config"]
 EXPOSE 8420

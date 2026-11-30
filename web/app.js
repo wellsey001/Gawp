@@ -1,4 +1,4 @@
-// Telly web UI — plain modules, hash routing, no build step.
+// Gawp web UI — plain modules, hash routing, no build step.
 const app = document.getElementById('app');
 const nav = document.getElementById('nav');
 const dialog = document.getElementById('dialog');
@@ -127,7 +127,7 @@ async function homePage() {
     app.innerHTML = `<div class="page"><div class="empty">
       <div class="bars" aria-hidden="true"></div>
       <h1>Nothing on yet</h1>
-      <p>Point Telly at the folders where your films and TV live. It'll find everything, match it up and fetch the artwork.</p>
+      <p>Point Gawp at the folders where your films and TV live. It'll find everything, match it up and fetch the artwork.</p>
       <a class="btn primary" href="#/settings">Add a library</a>
     </div></div>`;
     return;
@@ -205,7 +205,7 @@ async function libraryPage(id, params) {
       <span class="muted small">${total} ${nounOne}${total === 1 ? '' : 's'}</span>
     </div>
     ${items.length ? `<div class="grid">${items.map((i) => posterCard(i)).join('')}</div>`
-      : `<div class="empty"><h1>${q || genre ? 'No matches' : 'Empty for now'}</h1><p>${q || genre ? 'Try a different search or genre.' : 'Telly hasn’t found any videos in this library’s folders yet. Check the folders in Settings, then scan again.'}</p></div>`}
+      : `<div class="empty"><h1>${q || genre ? 'No matches' : 'Empty for now'}</h1><p>${q || genre ? 'Try a different search or genre.' : 'Gawp hasn’t found any videos in this library’s folders yet. Check the folders in Settings, then scan again.'}</p></div>`}
   </div>`;
   let t;
   app.querySelector('#q').addEventListener('input', (e) => { clearTimeout(t); t = setTimeout(() => setParam('q', e.target.value.trim()), 300); });
@@ -274,7 +274,7 @@ async function itemPage(id, params) {
       </div>
     </section>
     <section class="section" style="margin-top:6px">
-      ${unmatched ? `<p class="chip warn" style="padding:8px 12px">Telly couldn't match this automatically. Use “Fix match” to pick the right title.</p>` : ''}
+      ${unmatched ? `<p class="chip warn" style="padding:8px 12px">Gawp couldn't match this automatically. Use “Fix match” to pick the right title.</p>` : ''}
       ${item.tagline ? `<p class="tagline">${esc(item.tagline)}</p>` : ''}
       ${item.overview ? `<p class="overview">${esc(item.overview)}</p>` : ''}
       <div class="actions">
@@ -400,7 +400,7 @@ async function settingsPage() {
 
     <section class="panel">
       <h2>Libraries</h2>
-      <p>Each library is one or more folders of the same kind. Telly checks them every ${s.scanIntervalHours || 'few'} hours for new files.</p>
+      <p>Each library is one or more folders of the same kind. Gawp checks them every ${s.scanIntervalHours || 'few'} hours for new files.</p>
       <div class="lib-list">${libraries.map((l) => `<div class="lib">
         <div><b>${esc(l.name)}</b> <span class="muted small">${l.type === 'movies' ? `${l.counts.movies} films` : `${l.counts.series} shows, ${l.counts.episodes} episodes`}${l.counts.unmatched ? `, ${l.counts.unmatched} unmatched` : ''}</span>
           <div class="paths">${l.paths.map(esc).join('<br>')}</div>
@@ -430,7 +430,7 @@ async function settingsPage() {
 
     <section class="panel">
       <h2>Artwork and details</h2>
-      <p>Telly gets posters, descriptions and cast from The Movie Database. Create a free account, then copy the API key or the “API Read Access Token” from <a class="link" href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">your TMDB API settings</a>.</p>
+      <p>Gawp gets posters, descriptions and cast from The Movie Database. Create a free account, then copy the API key or the “API Read Access Token” from <a class="link" href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">your TMDB API settings</a>.</p>
       <div class="field"><label for="key">TMDB API key</label><input class="input" id="key" autocomplete="off" placeholder="${s.tmdbConfigured ? `Saved (ends ${esc(s.tmdbKeyHint)})${s.tmdbFromEnv ? ' from TMDB_API_KEY' : ''}` : 'Paste your key'}"></div>
       <div class="form-row" style="margin-top:16px">
         <div class="field"><label for="lang">Language</label><select class="input" id="lang">${languages.map(([c, n]) => `<option value="${c}" ${c === s.language ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
@@ -439,7 +439,7 @@ async function settingsPage() {
       <div class="form-row" style="margin-top:16px">
         <div class="field"><label for="interval">Check for new files every</label><select class="input" id="interval">${[[1, 'Hour'], [3, '3 hours'], [6, '6 hours'], [12, '12 hours'], [24, 'Day'], [0, 'Never (scan by hand)']].map(([v, n]) => `<option value="${v}" ${v === s.scanIntervalHours ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
       </div>
-      <div class="form-actions"><button class="btn primary" id="save">Save settings</button><span class="muted small">Telly ${esc(s.version)}</span></div>
+      <div class="form-actions"><button class="btn primary" id="save">Save settings</button><span class="muted small">Gawp ${esc(s.version)}</span></div>
     </section>
   </div>`;
 

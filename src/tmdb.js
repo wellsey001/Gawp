@@ -1,6 +1,6 @@
 // Minimal TMDB client. Accepts either a v3 API key or a v4 "API Read Access Token".
-const API_BASE = process.env.TELLY_TMDB_API || 'https://api.themoviedb.org/3';
-export const IMAGE_BASE = process.env.TELLY_TMDB_IMAGES || 'https://image.tmdb.org/t/p';
+const API_BASE = process.env.GAWP_TMDB_API || 'https://api.themoviedb.org/3';
+export const IMAGE_BASE = process.env.GAWP_TMDB_IMAGES || 'https://image.tmdb.org/t/p';
 
 export class TmdbError extends Error {
   constructor(message, status) { super(message); this.status = status; }

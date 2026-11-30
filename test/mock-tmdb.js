@@ -1,6 +1,6 @@
 // A tiny fake TMDB for offline development and tests.
-// Run: node test/mock-tmdb.js  → then start Telly with
-//   TELLY_TMDB_API=http://localhost:9999/3 TELLY_TMDB_IMAGES=http://localhost:9999/t/p
+// Run: node test/mock-tmdb.js  → then start Gawp with
+//   GAWP_TMDB_API=http://localhost:9999/3 GAWP_TMDB_IMAGES=http://localhost:9999/t/p
 import http from 'node:http';
 import { createRequire } from 'node:module';
 

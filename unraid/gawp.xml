@@ -1,20 +1,20 @@
 <?xml version="1.0"?>
 <Container version="2">
-  <Name>telly</Name>
-  <Repository>ghcr.io/wellsey001/telly:latest</Repository>
-  <Registry>https://github.com/wellsey001/telly/pkgs/container/telly</Registry>
+  <Name>gawp</Name>
+  <Repository>ghcr.io/wellsey001/gawp:latest</Repository>
+  <Registry>https://github.com/wellsey001/gawp/pkgs/container/gawp</Registry>
   <Network>bridge</Network>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Support>https://github.com/wellsey001/telly</Support>
-  <Project>https://github.com/wellsey001/telly</Project>
-  <Overview>Telly: a self-hosted media server with library management built in.</Overview>
+  <Support>https://github.com/wellsey001/gawp</Support>
+  <Project>https://github.com/wellsey001/gawp</Project>
+  <Overview>Gawp: a self-hosted media server with library management built in.</Overview>
   <Category>MediaServer:Video</Category>
   <WebUI>http://[IP]:[PORT:8420]/</WebUI>
-  <Icon>https://raw.githubusercontent.com/wellsey001/telly/main/web/logo.svg</Icon>
+  <Icon>https://raw.githubusercontent.com/wellsey001/gawp/main/web/logo.svg</Icon>
   <ExtraParams>--user 99:100</ExtraParams>
   <Config Name="Web UI port" Target="8420" Default="8420" Mode="tcp" Description="Port for the web interface" Type="Port" Display="always" Required="true" Mask="false">8420</Config>
-  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/telly" Mode="rw" Description="Database and image cache" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/telly</Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/gawp" Mode="rw" Description="Database and image cache" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/gawp</Config>
   <Config Name="Media" Target="/media" Default="/mnt/user/media" Mode="ro" Description="Your films and TV. Read-only is fine for now." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/media</Config>
   <Config Name="TMDB API key" Target="TMDB_API_KEY" Default="" Mode="" Description="Optional. You can also paste it in Settings." Type="Variable" Display="always" Required="false" Mask="true"></Config>
   <Config Name="Timezone" Target="TZ" Default="Europe/London" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">Europe/London</Config>

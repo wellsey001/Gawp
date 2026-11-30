@@ -88,7 +88,7 @@ const MIGRATIONS = [
 
 export function openDatabase(dataDir) {
   fs.mkdirSync(dataDir, { recursive: true });
-  const db = new DatabaseSync(path.join(dataDir, 'telly.db'));
+  const db = new DatabaseSync(path.join(dataDir, 'gawp.db'));
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   const version = db.prepare('PRAGMA user_version').get().user_version;
   for (let v = version; v < MIGRATIONS.length; v++) {
