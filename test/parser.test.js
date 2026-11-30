@@ -27,6 +27,12 @@ test('movie: title that is a year', () => {
   assert.deepEqual(splitTitleYear('Blade.Runner.2049.2017.2160p.UHD.BluRay'), { title: 'Blade Runner 2049', year: 2017 });
 });
 
+test('movie: bracketed year wins over scene-looking words', () => {
+  assert.deepEqual(splitTitleYear('Mkv Remux (2021)'), { title: 'Mkv Remux', year: 2021 });
+  assert.deepEqual(splitTitleYear('HEVC Ten Bit (2022) 2160p'), { title: 'HEVC Ten Bit', year: 2022 });
+  assert.deepEqual(splitTitleYear('Dune Part Two (2024) [tmdbid-693134]'), { title: 'Dune Part Two', year: 2024 });
+});
+
 test('movie: no year', () => {
   const r = parseMovie(`${M}/Some Home Video.mp4`, M);
   assert.equal(r.title, 'Some Home Video');

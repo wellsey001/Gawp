@@ -9,6 +9,7 @@ import { requestScan, scanState, pruneEmpty } from './scanner.js';
 import { tmdbClient, searchCandidates, identify, refreshMovie, refreshSeries } from './metadata.js';
 import { IMAGE_BASE } from './tmdb.js';
 import { resolutionLabel } from './probe.js';
+import { directStream, ffmpegStream, findKeyframe, subtitleTracks, subtitleVtt, sessions } from './playback.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.join(__dirname, '..', 'web');
@@ -79,6 +80,61 @@ function card(item) {
   };
 }
 
+// ---------- watch state ----------
+
+/** Add progress / watched info to a list of cards (movies, episodes, series, seasons). */
+function withState(cards) {
+  const leaf = cards.filter((c) => c.type === 'movie' || c.type === 'episode').map((c) => c.id);
+  if (leaf.length) {
+    const rows = db.prepare(`SELECT * FROM playstate WHERE item_id IN (${leaf.map(() => '?').join(',')})`).all(...leaf);
+    const byId = new Map(rows.map((r) => [r.item_id, r]));
+    for (const c of cards) {
+      const r = byId.get(c.id);
+      if (!r) continue;
+      c.played = !!r.played;
+      if (r.position > 0 && r.duration) { c.position = r.position; c.progress = Math.min(1, r.position / r.duration); }
+    }
+  }
+  for (const c of cards) {
+    if (c.type !== 'series' && c.type !== 'season') continue;
+    const col = c.type === 'series' ? 'series_id' : 'parent_id';
+    const r = db.prepare(`SELECT COUNT(*) AS total, SUM(COALESCE(p.played, 0)) AS played FROM items e LEFT JOIN playstate p ON p.item_id = e.id
+                          WHERE e.${col} = ? AND e.type = 'episode'`).get(c.id);
+    c.unplayed = r.total - (r.played || 0);
+    c.played = r.total > 0 && c.unplayed === 0;
+  }
+  return cards;
+}
+
+const getState = (id) => db.prepare('SELECT * FROM playstate WHERE item_id = ?').get(id);
+
+const EP_ORDER = 'ORDER BY (season_number = 0), season_number, episode_number, air_date';
+
+/** The next episode after this one (specials stay among specials). */
+function nextEpisode(ep) {
+  const eps = db.prepare(`SELECT id, season_number, episode_number, air_date FROM items WHERE series_id = ? AND type = 'episode' ${EP_ORDER}`).all(ep.series_id);
+  const i = eps.findIndex((e) => e.id === ep.id);
+  const next = i >= 0 ? eps[i + 1] : null;
+  if (!next || (ep.season_number !== 0 && next.season_number === 0)) return null;
+  return next.id;
+}
+
+/** What "Play" on a series should start: an episode in progress, else the one after the last watched, else the first. */
+function seriesNextUp(seriesId) {
+  const inProgress = db.prepare(`SELECT e.id FROM items e JOIN playstate p ON p.item_id = e.id
+                                 WHERE e.series_id = ? AND e.type = 'episode' AND p.position > 0 AND p.played = 0 ORDER BY p.last_played DESC LIMIT 1`).get(seriesId);
+  if (inProgress) return inProgress.id;
+  const eps = db.prepare(`SELECT e.id, e.season_number, COALESCE(p.played, 0) AS played, p.last_played FROM items e LEFT JOIN playstate p ON p.item_id = e.id
+                          WHERE e.series_id = ? AND e.type = 'episode' ${EP_ORDER.replace(/season_number|episode_number|air_date/g, (m) => 'e.' + m)}`).all(seriesId);
+  const regular = eps.filter((e) => e.season_number !== 0);
+  const list = regular.length ? regular : eps;
+  let lastIdx = -1;
+  let lastTime = '';
+  list.forEach((e, i) => { if (e.played && (e.last_played || '') >= lastTime) { lastTime = e.last_played || ''; lastIdx = i; } });
+  const after = list.slice(lastIdx + 1).find((e) => !e.played);
+  return (after || list.find((e) => !e.played) || null)?.id ?? null;
+}
+
 function fileInfo(f) {
   const probe = parseJson(f.probe, {});
   const quality = parseJson(f.quality, {});
@@ -95,7 +151,8 @@ function fileInfo(f) {
     bitrate: probe.bitrate,
     video: probe.video,
     audio: probe.audio || [],
-    subtitles: probe.subtitles || [],
+    subtitles: subtitleTracks(f, probe),
+    ext: path.extname(f.path).slice(1).toLowerCase(),
     probeError: probe.error || null,
   };
 }
@@ -152,7 +209,24 @@ function itemDetail(item) {
     out.series = card(series);
     out.backdrop = imageUrl(series, 'backdrop');
   }
-  if (item.type === 'movie' || item.type === 'episode') out.files = filesFor(item.id);
+  if (item.type === 'movie' || item.type === 'episode') {
+    out.files = filesFor(item.id);
+    const st = getState(item.id);
+    out.played = !!st?.played;
+    out.position = st?.position || 0;
+    out.duration = st?.duration || null;
+  }
+  if (item.type === 'episode') out.nextEpisodeId = nextEpisode(item);
+  if (item.type === 'series') {
+    withState([out]);
+    const up = seriesNextUp(item.id);
+    if (up) {
+      const e = db.prepare('SELECT * FROM items WHERE id = ?').get(up);
+      out.nextUp = withState([card(e)])[0];
+    }
+  }
+  if (out.seasons) withState(out.seasons);
+  if (out.episodes) withState(out.episodes);
   return out;
 }
 
@@ -336,13 +410,16 @@ route('GET', '/api/items', ({ query }) => {
   if (query.get('q')) { where.push('(title LIKE ? OR original_title LIKE ?)'); const q = `%${query.get('q')}%`; args.push(q, q); }
   if (query.get('genre')) { where.push("EXISTS (SELECT 1 FROM json_each(items.genres) WHERE value = ?)"); args.push(query.get('genre')); }
   if (query.get('unmatched') === '1') where.push("match_status = 'unmatched'");
+  if (query.get('unplayed') === '1') where.push(`(CASE WHEN type = 'series'
+      THEN EXISTS (SELECT 1 FROM items e LEFT JOIN playstate p ON p.item_id = e.id WHERE e.series_id = items.id AND e.type = 'episode' AND COALESCE(p.played, 0) = 0)
+      ELSE NOT EXISTS (SELECT 1 FROM playstate p WHERE p.item_id = items.id AND p.played = 1) END)`);
   const sort = SORTS[query.get('sort')] || SORTS.title;
   const limit = Math.min(500, Number(query.get('limit')) || 200);
   const offset = Number(query.get('offset')) || 0;
   const sql = `SELECT *, CASE WHEN type = 'series' THEN (SELECT COUNT(*) FROM items e WHERE e.series_id = items.id AND e.type = 'episode') END AS episode_count
                FROM items WHERE ${where.join(' AND ')}`;
   const total = db.prepare(`SELECT COUNT(*) AS n FROM items WHERE ${where.join(' AND ')}`).get(...args).n;
-  const items = db.prepare(`${sql} ORDER BY ${sort} LIMIT ? OFFSET ?`).all(...args, limit, offset).map(card);
+  const items = withState(db.prepare(`${sql} ORDER BY ${sort} LIMIT ? OFFSET ?`).all(...args, limit, offset).map(card));
   return { total, items };
 });
 
@@ -356,16 +433,39 @@ route('GET', '/api/genres', ({ query }) => {
 route('GET', '/api/home', () => {
   const libs = db.prepare('SELECT * FROM libraries ORDER BY id').all();
   const rows = [];
+  const withSeries = (i) => {
+    const c = card(i);
+    if (i.type === 'episode') { const s = db.prepare('SELECT title FROM items WHERE id = ?').get(i.series_id); c.seriesTitle = s?.title; c.seriesId = i.series_id; }
+    if (!c.still && !c.backdrop && i.type === 'episode') {
+      const s = db.prepare('SELECT * FROM items WHERE id = ?').get(i.series_id);
+      c.backdrop = imageUrl(s, 'backdrop');
+    }
+    return c;
+  };
+  const resume = db.prepare(`SELECT i.* FROM playstate p JOIN items i ON i.id = p.item_id
+                             WHERE p.position > 0 AND p.played = 0 ORDER BY p.last_played DESC LIMIT 20`).all();
+  if (resume.length) rows.push({ title: 'Carry on watching', wide: true, play: true, items: withState(resume.map(withSeries)) });
+  const recentSeries = db.prepare(`SELECT e.series_id, MAX(p.last_played) AS t FROM playstate p JOIN items e ON e.id = p.item_id
+                                   WHERE e.type = 'episode' GROUP BY e.series_id ORDER BY t DESC LIMIT 20`).all();
+  const resumeIds = new Set(resume.map((r) => r.id));
+  const nextUp = [];
+  for (const r of recentSeries) {
+    const id = seriesNextUp(r.series_id);
+    if (!id || resumeIds.has(id)) continue;
+    nextUp.push(withSeries(db.prepare('SELECT * FROM items WHERE id = ?').get(id)));
+  }
+  if (nextUp.length) rows.push({ title: 'Next up', wide: true, play: true, items: withState(nextUp) });
   for (const lib of libs) {
     if (lib.type === 'movies') {
-      const items = db.prepare("SELECT * FROM items WHERE library_id = ? AND type = 'movie' ORDER BY added_at DESC, id DESC LIMIT 24").all(lib.id).map(card);
+      const items = withState(db.prepare("SELECT * FROM items WHERE library_id = ? AND type = 'movie' ORDER BY added_at DESC, id DESC LIMIT 24").all(lib.id).map(card));
       if (items.length) rows.push({ title: `Recently added in ${lib.name}`, libraryId: lib.id, items });
     } else {
       const eps = db.prepare(`SELECT e.*, s.title AS series_title FROM items e JOIN items s ON s.id = e.series_id
                               WHERE e.library_id = ? AND e.type = 'episode' ORDER BY e.added_at DESC, e.id DESC LIMIT 24`).all(lib.id);
-      if (eps.length) rows.push({ title: `Latest episodes in ${lib.name}`, libraryId: lib.id, wide: true, items: eps.map(card) });
+      if (eps.length) rows.push({ title: `Latest episodes in ${lib.name}`, libraryId: lib.id, wide: true, items: withState(eps.map(card)) });
       const series = db.prepare(`SELECT s.*, MAX(e.added_at) AS latest FROM items s JOIN items e ON e.series_id = s.id
                                  WHERE s.library_id = ? AND s.type = 'series' GROUP BY s.id ORDER BY latest DESC LIMIT 24`).all(lib.id).map(card);
+      withState(series);
       if (series.length) rows.push({ title: `Recently updated in ${lib.name}`, libraryId: lib.id, items: series });
     }
   }
@@ -405,6 +505,102 @@ route('POST', '/api/items/:id/refresh', async ({ params }) => {
   return itemDetail(getItem(params.id));
 });
 
+// ---------- playback ----------
+
+function getFile(id) {
+  const f = db.prepare('SELECT * FROM media_files WHERE id = ?').get(Number(id));
+  if (!f) throw new HttpError(404, 'File not found');
+  return f;
+}
+
+route('GET', '/api/files/:id/seek', async ({ params, query }) => {
+  const f = getFile(params.id);
+  const t = Math.max(0, Number(query.get('t')) || 0);
+  return { start: await findKeyframe(f.path, t) };
+});
+
+route('GET', '/api/files/:id/subtitles', ({ params }) => {
+  const f = getFile(params.id);
+  return subtitleTracks(f, parseJson(f.probe, {}));
+});
+
+route('GET', '/api/sessions', () => [...sessions.values()].map(({ proc, ...s }) => s));
+
+function progressItem(id) {
+  const item = getItem(id);
+  if (item.type !== 'movie' && item.type !== 'episode') throw new HttpError(400, 'Only films and episodes have progress');
+  return item;
+}
+
+route('POST', '/api/items/:id/progress', ({ params, body }) => {
+  const item = progressItem(params.id);
+  const position = Math.max(0, Number(body.position) || 0);
+  const duration = Number(body.duration) || null;
+  const prev = getState(item.id);
+  let played = prev?.played || 0;
+  let playCount = prev?.play_count || 0;
+  let pos = position;
+  const finished = duration && position / duration >= 0.9; // credits usually start around here
+  if (finished) {
+    const alreadyCounted = prev?.played && !(prev.position > 0);
+    if (!alreadyCounted) playCount += 1;
+    played = 1;
+    pos = 0;
+  } else if (position < 20) {
+    pos = 0; // not worth resuming
+  }
+  db.prepare(`INSERT INTO playstate (item_id, position, duration, played, play_count, last_played) VALUES (?, ?, ?, ?, ?, datetime('now'))
+              ON CONFLICT(item_id) DO UPDATE SET position = excluded.position, duration = COALESCE(excluded.duration, duration),
+              played = excluded.played, play_count = excluded.play_count, last_played = excluded.last_played`)
+    .run(item.id, pos, duration, played, playCount);
+  return { position: pos, played: !!played };
+});
+
+route('POST', '/api/items/:id/played', ({ params, body }) => {
+  const item = getItem(params.id);
+  const played = body.played !== false;
+  let ids = [item.id];
+  if (item.type === 'series') ids = db.prepare("SELECT id FROM items WHERE series_id = ? AND type = 'episode'").all(item.id).map((r) => r.id);
+  if (item.type === 'season') ids = db.prepare("SELECT id FROM items WHERE parent_id = ? AND type = 'episode'").all(item.id).map((r) => r.id);
+  const stmt = played
+    ? db.prepare(`INSERT INTO playstate (item_id, position, played, play_count, last_played) VALUES (?, 0, 1, 1, datetime('now'))
+                  ON CONFLICT(item_id) DO UPDATE SET position = 0, played = 1, play_count = MAX(play_count, 1), last_played = datetime('now')`)
+    : db.prepare('UPDATE playstate SET played = 0, position = 0 WHERE item_id = ?');
+  db.exec('BEGIN');
+  try { for (const id of ids) stmt.run(id); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
+  return itemDetail(getItem(params.id));
+});
+
+async function handleStream(req, res, fileId, kind, query) {
+  const f = getFile(fileId);
+  if (!fs.existsSync(f.path)) throw new HttpError(404, 'The file has gone missing. Try scanning the library again.');
+  if (kind === 'direct') return directStream(req, res, f.path);
+  if (kind === 'stream') {
+    const probe = parseJson(f.probe, {});
+    const mode = query.get('mode') === 'transcode' ? 'transcode' : 'remux';
+    const num = (k) => (query.get(k) !== null && query.get(k) !== '' ? Number(query.get(k)) : null);
+    const audioIndex = num('audio');
+    const burnIndex = num('burn');
+    if (audioIndex !== null && !probe.audio?.some((a) => a.index === audioIndex)) throw new HttpError(400, 'Unknown audio track');
+    if (burnIndex !== null && !probe.subtitles?.some((s) => s.index === burnIndex)) throw new HttpError(400, 'Unknown subtitle track');
+    return ffmpegStream(req, res, {
+      filePath: f.path, probe, mode,
+      start: Math.max(0, num('start') || 0),
+      audioIndex, audioCopy: query.get('acopy') === '1',
+      burnIndex: mode === 'transcode' ? burnIndex : null,
+      maxHeight: Math.min(2160, Math.max(240, num('height') || 1080)),
+      log,
+    });
+  }
+  if (kind.startsWith('subs/')) {
+    const key = kind.slice(5).replace(/\.vtt$/, '');
+    if (!/^[ix]\d+$/.test(key)) throw new HttpError(400, 'Bad subtitle');
+    const file = await subtitleVtt(f, key, path.join(DATA_DIR, 'cache')).catch((err) => { throw new HttpError(err.status || 500, err.message); });
+    return serveFile(req, res, file, 'private, max-age=86400');
+  }
+  throw new HttpError(404, 'Not found');
+}
+
 // ---------- server ----------
 
 async function handle(req, res) {
@@ -414,6 +610,7 @@ async function handle(req, res) {
   let m;
   if ((m = pathname.match(/^\/images\/(\d+)\/(\w+)$/))) return handleItemImage(req, res, m[1], m[2]);
   if ((m = pathname.match(/^\/images\/tmdb\/(\w+)(\/[^/]+)$/))) return serveFile(req, res, await cachedTmdbImage(m[1], m[2]));
+  if ((m = pathname.match(/^\/media\/(\d+)\/(direct|stream|subs\/[ix]\d+\.vtt)$/))) return handleStream(req, res, m[1], m[2], url.searchParams);
 
   if (pathname.startsWith('/api/')) {
     for (const r of routes) {
@@ -458,5 +655,9 @@ server.listen(PORT, HOST, () => {
 });
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, () => { log('Shutting down'); server.close(); db.close(); process.exit(0); });
+  process.on(sig, () => {
+    log('Shutting down');
+    for (const s of sessions.values()) s.proc.kill('SIGKILL');
+    server.close(); db.close(); process.exit(0);
+  });
 }

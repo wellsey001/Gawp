@@ -84,6 +84,18 @@ const MIGRATIONS = [
   );
   CREATE INDEX file_items_item ON file_items(item_id);
   `,
+  // 2 — watch progress (single household for now; a user_id column arrives with accounts)
+  `
+  CREATE TABLE playstate (
+    item_id     INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    position    REAL NOT NULL DEFAULT 0,   -- seconds; 0 when finished or barely started
+    duration    REAL,
+    played      INTEGER NOT NULL DEFAULT 0,
+    play_count  INTEGER NOT NULL DEFAULT 0,
+    last_played TEXT
+  );
+  CREATE INDEX playstate_recent ON playstate(last_played);
+  `,
 ];
 
 export function openDatabase(dataDir) {

@@ -4,15 +4,15 @@
 
 A self-hosted media server with library management built in, so there's no separate Sonarr/Radarr/Jellyseerr stack to run. Named for what you do at the telly.
 
-**Status: chunk 1 of 6.** Gawp scans your folders, works out what each file is, fetches posters and details from TMDB, and lets you browse it all. It can't play anything yet. Playback comes next.
+**Status: chunk 2 of 6.** Gawp scans your folders, fetches posters and details from TMDB, and plays everything in the browser with resume, subtitles and next-episode autoplay.
 
 | Chunk | What it adds | Status |
 |---|---|---|
 | 1 | Library scanner, filename parser, TMDB metadata, database, browsing UI | ✅ Done |
-| 2 | Direct play in the browser (stream files as they are) | Next |
-| 3 | Download-client integration, import and rename | |
+| 2 | Playback in the browser: direct play, repackaging, conversion, subtitles, resume | ✅ Done |
+| 3 | Download-client integration, import and rename | Next |
 | 4 | Indexer search, release parsing, quality profiles | |
-| 5 | Transcoding with FFmpeg, then hardware acceleration | |
+| 5 | Hardware-accelerated conversion (Intel QSV, NVIDIA), HDR tone-mapping, quality picker | |
 | 6 | Jellyfin API compatibility, so Findroid, Swiftfin and Infuse work | |
 
 ## Running it on Unraid
@@ -58,6 +58,26 @@ GAWP_TMDB_API=http://localhost:9999/3 GAWP_TMDB_IMAGES=http://localhost:9999/t/p
 | `GAWP_BROWSE_ROOT` | `/` (`/media` in Docker) | Highest folder the folder picker can show |
 | `TMDB_API_KEY` | none | Used when no key is saved in Settings. Takes a v3 key or a v4 read token |
 | `GAWP_SCAN_ON_START` | `1` | Set to `0` to skip the scan at startup |
+| `GAWP_MAX_TRANSCODES` | `3` | How many videos can be converted at once |
+| `GAWP_X264_PRESET` | `veryfast` | x264 speed/quality trade-off when converting (`ultrafast` for weak CPUs) |
+
+## How playback works
+
+The player works out what your browser can handle and picks the cheapest option:
+
+| Mode | When | Cost |
+|---|---|---|
+| **Direct play** | MP4/WebM the browser supports, default audio track | None, the file is sent as-is |
+| **Repackage** | MKV (or another audio track, or audio the browser can't play) with a supported picture | Very low, the picture isn't re-encoded |
+| **Convert** | Picture codec the browser can't play (e.g. HEVC in Firefox, 10-bit H.264, MPEG-2), or picture subtitles (PGS/DVD) to draw on | High, uses the CPU for now |
+
+If a mode fails, it falls back to the next one automatically. Repackaged and converted streams go through Media Source Extensions, so anything already loaded can be rewound instantly, and FFmpeg pauses when the player is 90 seconds ahead.
+
+Subtitles come from the file or from `.srt`/`.vtt`/`.ass` files next to it (`Film (2010).en.srt`, `.en.forced.srt`). Your audio and subtitle language choices are remembered.
+
+Keyboard: space or K play/pause, ← → 5s, J L 10s, ↑ ↓ volume, F fullscreen, M mute, C subtitles, Shift+N next episode, Esc back. On phones, double-tap either side to skip 10s.
+
+Something is "watched" at 90%. You can resume anything you stopped after the first 20 seconds.
 
 ## How files are recognised
 
@@ -99,5 +119,8 @@ test/          parser tests and a fake TMDB server
 ## Known gaps
 
 - **No sign-in yet.** Keep the port on your LAN. Don't forward it to the internet until user accounts land.
+- Converting uses the CPU only for now. A 4K HEVC file will struggle on a weak CPU. Hardware conversion comes in chunk 5.
+- HDR files that need converting will look washed out until tone-mapping lands.
+- Picture subtitles (PGS/DVD) are drawn on by converting, which hasn't been tested on real Blu-ray rips yet.
 - Daily shows (`Show 2024-03-15.mkv`) are grouped by year and don't get per-episode details yet.
 - Anime absolute numbering (`Show - 105.mkv`) isn't handled yet.

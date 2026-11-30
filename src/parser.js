@@ -94,6 +94,13 @@ const YEAR_RE = /(?:^|[^\d])((?:19|20)\d{2})(?![\dp])/g;
 export function splitTitleYear(raw) {
   const s = stripIdTags(raw);
   const maxYear = new Date().getFullYear() + 2;
+  // "Title (2021)" is the Jellyfin/Radarr convention, so a year in brackets always wins,
+  // even if the title contains words like "Remux" or "HEVC".
+  const bracketed = s.match(/^(.+?)[\s_]*\(((?:18|19|20)\d{2})\)/);
+  if (bracketed && Number(bracketed[2]) >= 1888 && Number(bracketed[2]) <= maxYear) {
+    const title = cleanTitle(bracketed[1]);
+    if (title) return { title, year: Number(bracketed[2]) };
+  }
   const candidates = [];
   let m;
   YEAR_RE.lastIndex = 0;

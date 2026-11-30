@@ -1,4 +1,5 @@
 // Gawp web UI — plain modules, hash routing, no build step.
+import { openPlayer, clock } from './player.js';
 const app = document.getElementById('app');
 const nav = document.getElementById('nav');
 const dialog = document.getElementById('dialog');
@@ -40,6 +41,9 @@ const ICONS = {
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
   up: '<path d="M12 19V5M5 12l7-7 7 7"/>',
   refresh: '<path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/>',
+  play: '<path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z" fill="currentColor" stroke="none"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  restart: '<path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4.5h4.5"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
 };
 const icon = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -50,14 +54,23 @@ function artImg(src, alt, placeholder) {
     : `<div class="placeholder" aria-hidden="true">${esc(placeholder ?? alt)}</div>`;
 }
 
-function posterCard(item, { wide = false } = {}) {
+function stateBadges(item) {
+  let out = '';
+  if (item.progress > 0 && !item.played) out += `<span class="progress" style="--w:${Math.max(3, item.progress * 100)}%"></span>`;
+  if (item.played) out += `<span class="poster-badge done" title="Watched">${icon('check')}</span>`;
+  else if (item.type === 'series' && item.unplayed && item.unplayed !== item.episodeCount) out += `<span class="poster-badge" title="${item.unplayed} to watch">${item.unplayed}</span>`;
+  return out;
+}
+
+function posterCard(item, { wide = false, play = false } = {}) {
   const img = wide ? (item.still || item.backdrop) : item.poster;
   let sub = item.year || '';
   if (item.type === 'series' && item.episodeCount) sub = `${item.year ? `${item.year}, ` : ''}${item.episodeCount} episode${item.episodeCount === 1 ? '' : 's'}`;
   if (item.type === 'episode') sub = `S${item.seasonNumber}${item.episodeNumber != null ? ` E${item.episodeNumber}` : ''}  ${item.title}`;
   const name = item.type === 'episode' ? item.seriesTitle : item.title;
-  const badge = item.matchStatus === 'unmatched' ? '<span class="poster-badge warn" title="No match found — open it to fix">?</span>' : '';
-  return `<a class="poster${wide ? ' wide' : ''}" href="#/item/${item.id}">
+  const badge = item.matchStatus === 'unmatched' ? '<span class="poster-badge warn" title="No match found. Open it to fix">?</span>' : stateBadges(item);
+  const href = play ? `#/play/${item.id}` : `#/item/${item.id}`;
+  return `<a class="poster${wide ? ' wide' : ''}${play ? ' playable' : ''}" href="${href}">
     <div class="poster-art">${artImg(img, name)}${badge}</div>
     <div class="poster-name">${esc(name)}</div>
     ${sub ? `<div class="poster-sub">${esc(sub)}</div>` : ''}
@@ -142,8 +155,8 @@ async function homePage() {
     ? `<div class="panel" style="margin:0 0 10px"><h2>Add a TMDB key to get artwork</h2><p>Your files are in, but without a key from The Movie Database there are no posters or descriptions. It's free and takes a minute.</p><a class="btn primary" href="#/settings">Add key</a></div>` : '';
   app.innerHTML = `${hero}<div class="page" style="padding-top:${f.length ? 8 : 28}px">${keyBanner}
     ${home.rows.map((row) => `<section class="shelf">
-      <div class="shelf-head"><h2 class="row-title">${esc(row.title)}</h2><a href="#/library/${row.libraryId}">See all</a></div>
-      <div class="rail${row.wide ? ' wide' : ''}">${row.items.map((i) => posterCard(i, { wide: row.wide })).join('')}</div>
+      <div class="shelf-head"><h2 class="row-title">${esc(row.title)}</h2>${row.libraryId ? `<a href="#/library/${row.libraryId}">See all</a>` : ''}</div>
+      <div class="rail${row.wide ? ' wide' : ''}">${row.items.map((i) => posterCard(i, { wide: row.wide, play: row.play })).join('')}</div>
     </section>`).join('')}
   </div>`;
   if (f.length) startHero(f);
@@ -181,10 +194,12 @@ async function libraryPage(id, params) {
   const genre = params.get('genre') || '';
   const q = params.get('q') || '';
   const unmatched = params.get('unmatched') === '1';
+  const unplayed = params.get('unplayed') === '1';
   const qs = new URLSearchParams({ library: id, sort, limit: 500 });
   if (genre) qs.set('genre', genre);
   if (q) qs.set('q', q);
   if (unmatched) qs.set('unmatched', '1');
+  if (unplayed) qs.set('unplayed', '1');
   const [{ items, total }, genres] = await Promise.all([api(`/items?${qs}`), api(`/genres?library=${id}`)]);
   const nounOne = lib.type === 'movies' ? 'film' : 'show';
   const setParam = (k, v) => {
@@ -200,6 +215,7 @@ async function libraryPage(id, params) {
         ${[['title', 'A to Z'], ['added', 'Recently added'], ['year', 'Year'], ['rating', 'Rating']].map(([k, label]) => `<button data-sort="${k}" aria-pressed="${sort === k}">${label}</button>`).join('')}
       </div>
       ${genres.length ? `<select class="input" id="genre" style="width:auto" aria-label="Genre"><option value="">All genres</option>${genres.map((g) => `<option ${g.genre === genre ? 'selected' : ''}>${esc(g.genre)}</option>`).join('')}</select>` : ''}
+      <button class="btn ghost small" id="unplayed" aria-pressed="${unplayed}">${unplayed ? 'Showing unwatched' : 'Unwatched only'}</button>
       <span class="spacer"></span>
       ${lib.counts.unmatched ? `<button class="btn ghost small" id="unmatched" aria-pressed="${unmatched}">${unmatched ? 'Show everything' : `${lib.counts.unmatched} need matching`}</button>` : ''}
       <span class="muted small">${total} ${nounOne}${total === 1 ? '' : 's'}</span>
@@ -212,6 +228,7 @@ async function libraryPage(id, params) {
   app.querySelectorAll('[data-sort]').forEach((b) => b.addEventListener('click', () => setParam('sort', b.dataset.sort === 'title' ? '' : b.dataset.sort)));
   app.querySelector('#genre')?.addEventListener('change', (e) => setParam('genre', e.target.value));
   app.querySelector('#unmatched')?.addEventListener('click', () => setParam('unmatched', unmatched ? '' : '1'));
+  app.querySelector('#unplayed').addEventListener('click', () => setParam('unplayed', unplayed ? '' : '1'));
   if (q) { const el = app.querySelector('#q'); el.focus(); el.setSelectionRange(q.length, q.length); }
 }
 
@@ -278,6 +295,7 @@ async function itemPage(id, params) {
       ${item.tagline ? `<p class="tagline">${esc(item.tagline)}</p>` : ''}
       ${item.overview ? `<p class="overview">${esc(item.overview)}</p>` : ''}
       <div class="actions">
+        ${playButtons(item)}
         ${canIdentify ? `<button class="btn${unmatched ? ' primary' : ''}" id="identify">${icon('search')}Fix match</button>` : ''}
         <button class="btn" id="refresh">${icon('refresh')}Refresh details</button>
         ${item.studios?.length ? `<span class="muted small" style="align-self:center">${esc(item.studios.join(', '))}</span>` : ''}
@@ -294,6 +312,11 @@ async function itemPage(id, params) {
     catch (err) { toast(err.message, true); e.currentTarget.disabled = false; }
   });
   app.querySelector('#identify')?.addEventListener('click', () => identifyDialog(item));
+  app.querySelector('#played')?.addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    try { await api(`/items/${id}/played`, { method: 'POST', body: { played: !item.played } }); router({ quiet: true }); }
+    catch (err) { toast(err.message, true); }
+  });
 
   if (item.type === 'series') {
     const seasons = item.seasons;
@@ -305,15 +328,31 @@ async function itemPage(id, params) {
     el.innerHTML = `<h2>Episodes</h2>
       ${seasons.length > 1 ? `<nav class="season-tabs" aria-label="Seasons">${seasons.map((s) => `<a href="#/item/${item.id}?season=${s.seasonNumber}" ${s.id === pick.id ? 'aria-current="page"' : ''}>${esc(s.seasonNumber === 0 ? 'Specials' : `Season ${s.seasonNumber}`)}</a>`).join('')}</nav>` : ''}
       ${season.overview ? `<p class="muted" style="max-width:68ch;margin:0 0 14px">${esc(season.overview)}</p>` : ''}
-      <div class="episodes">${season.episodes.map((e) => `<a class="episode" href="#/item/${e.id}">
-        <div class="poster-art">${artImg(e.still, e.title, `Episode ${e.episodeNumber ?? ''}`)}</div>
-        <div>
+      <div class="episodes">${season.episodes.map((e) => `<div class="episode">
+        <a class="poster-art ep-play" href="#/play/${e.id}" aria-label="Play ${esc(e.title)}">${artImg(e.still, e.title, `Episode ${e.episodeNumber ?? ''}`)}${stateBadges(e)}<span class="play-hint">${icon('play')}</span></a>
+        <a href="#/item/${e.id}">
           <h3><span class="num">${e.episodeNumber ?? ''}</span>${esc(e.title)}</h3>
           <div class="facts">${e.airDate ? `<span>${date(e.airDate)}</span>` : ''}${e.runtime ? `<span>${runtime(e.runtime)}</span>` : ''}${e.files[0]?.resolution ? `<span class="chip">${esc(e.files[0].resolution)}</span>` : ''}</div>
           ${e.overview ? `<p>${esc(e.overview)}</p>` : ''}
-        </div>
-      </a>`).join('')}</div>`;
+        </a>
+      </div>`).join('')}</div>`;
   }
+}
+
+function playButtons(item) {
+  const watched = `<button class="btn" id="played" aria-pressed="${!!item.played}">${icon('check')}${item.played ? 'Watched' : 'Mark as watched'}</button>`;
+  if (item.type === 'series') {
+    const n = item.nextUp;
+    if (!n) return watched;
+    const label = n.progress ? 'Resume' : 'Play';
+    return `<a class="btn primary" href="#/play/${n.id}">${icon('play')}${label} S${n.seasonNumber} E${n.episodeNumber}</a>${watched}`;
+  }
+  if (!item.files?.length) return '';
+  if (item.position > 0) {
+    return `<a class="btn primary" href="#/play/${item.id}">${icon('play')}Resume from ${clock(item.position)}</a>
+      <a class="btn" href="#/play/${item.id}?t=0">${icon('restart')}From the start</a>${watched}`;
+  }
+  return `<a class="btn primary" href="#/play/${item.id}">${icon('play')}Play</a>${watched}`;
 }
 
 function identifyDialog(item) {
@@ -501,8 +540,11 @@ async function settingsPage() {
 }
 
 // ---------- router ----------
+let pageCleanup = null;
+
 async function router({ quiet = false } = {}) {
   clearInterval(heroTimer);
+  if (pageCleanup) { const c = pageCleanup; pageCleanup = null; c(); }
   const hash = location.hash.slice(1) || '/';
   const [pathPart, queryPart] = hash.split('?');
   const params = new URLSearchParams(queryPart || '');
@@ -514,8 +556,15 @@ async function router({ quiet = false } = {}) {
     else if ((m = pathPart.match(/^\/library\/(\d+)$/))) await libraryPage(m[1], params);
     else if ((m = pathPart.match(/^\/item\/(\d+)$/))) await itemPage(m[1], params);
     else if (pathPart === '/settings') await settingsPage();
+    else if ((m = pathPart.match(/^\/play\/(\d+)$/))) {
+      document.body.classList.add('playing');
+      pageCleanup = await openPlayer(app, m[1], params);
+      const done = pageCleanup;
+      pageCleanup = () => { document.body.classList.remove('playing'); done(); };
+    }
     else app.innerHTML = '<div class="page"><h1 class="page-title">Page not found</h1><p><a class="btn" href="#/">Go home</a></p></div>';
   } catch (err) {
+    document.body.classList.remove('playing');
     app.innerHTML = `<div class="page"><div class="empty"><h1>Couldn't load this page</h1><p>${esc(err.message)}</p><button class="btn" onclick="location.reload()">Try again</button></div></div>`;
   }
 }
