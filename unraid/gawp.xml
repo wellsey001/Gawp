@@ -10,12 +10,15 @@
   <Project>https://github.com/wellsey001/Gawp</Project>
   <Overview>Gawp: a self-hosted media server with library management built in.&#xD;
 &#xD;
-Graphics card conversion: for Intel or AMD add --device=/dev/dri to Extra Parameters. For NVIDIA install the Nvidia-Driver plugin, add --runtime=nvidia, and set NVIDIA_VISIBLE_DEVICES and NVIDIA_DRIVER_CAPABILITIES=all. Then check Settings, Playback in Gawp.</Overview>
+Graphics card conversion: for Intel or AMD add --device=/dev/dri to Extra Parameters. For NVIDIA install the Nvidia-Driver plugin, add --runtime=nvidia, and set NVIDIA_VISIBLE_DEVICES and NVIDIA_DRIVER_CAPABILITIES=all. Then check Settings, Playback in Gawp.&#xD;
+&#xD;
+Phones and TVs: Jellyfin apps (Findroid, Swiftfin, Infuse, Jellyfin for Android TV) connect to Gawp as a Jellyfin server. See Settings, Apps.</Overview>
   <Category>MediaServer:Video</Category>
   <WebUI>http://[IP]:[PORT:8420]/</WebUI>
   <Icon>https://raw.githubusercontent.com/wellsey001/Gawp/main/web/icon-512.png</Icon>
   <ExtraParams>--user 99:100</ExtraParams>
   <Config Name="Web UI port" Target="8420" Default="8420" Mode="tcp" Description="Port for the web interface" Type="Port" Display="always" Required="true" Mask="false">8420</Config>
+  <Config Name="App discovery" Target="7359" Default="7359" Mode="udp" Description="Lets Jellyfin apps (Findroid, Swiftfin, Infuse) on your network find Gawp. Optional: you can type the address instead." Type="Port" Display="advanced" Required="false" Mask="false">7359</Config>
   <Config Name="Config" Target="/config" Default="/mnt/user/appdata/gawp" Mode="rw" Description="Database and image cache" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/gawp</Config>
   <Config Name="Media" Target="/media" Default="/mnt/user/media" Mode="rw" Description="Your films and TV. Gawp files new downloads in here, so it needs write access." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/media</Config>
   <Config Name="Downloads" Target="/downloads" Default="/mnt/user/downloads" Mode="rw" Description="Where qBittorrent / SABnzbd save finished downloads. For hardlinks (no extra space for seeding torrents) this must be on the same share as Media. See the README." Type="Path" Display="always" Required="false" Mask="false">/mnt/user/downloads</Config>

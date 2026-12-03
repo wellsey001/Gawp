@@ -291,6 +291,28 @@ const MIGRATIONS = [
   );
   ALTER TABLE downloads ADD COLUMN grab_id INTEGER REFERENCES grabs(id) ON DELETE SET NULL;
   `,
+  // 6 — Jellyfin-compatible apps: an access token per device, and favourites
+  `
+  CREATE TABLE app_tokens (
+    id          INTEGER PRIMARY KEY,
+    token_hash  TEXT NOT NULL UNIQUE,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    device_id   TEXT NOT NULL,
+    device_name TEXT,
+    client      TEXT,
+    version     TEXT,
+    ip          TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    last_used   TEXT
+  );
+  CREATE INDEX app_tokens_device ON app_tokens(user_id, device_id);
+  CREATE TABLE favourites (
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    item_id    INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (user_id, item_id)
+  );
+  `,
 ];
 
 export function openDatabase(dataDir) {

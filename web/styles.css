@@ -600,3 +600,13 @@ dialog:has(.releases-dlg) { width: min(900px, calc(100vw - 32px)); max-height: m
   .hw { grid-template-columns: 1fr; }
 }
 .now .dl-status { white-space: normal; line-height: 1.35; }
+
+/* Settings → Apps */
+.steps { margin: 14px 0 10px; padding-left: 22px; display: flex; flex-direction: column; gap: 8px; }
+.steps li::marker { color: var(--yellow); font-weight: 700; }
+.addr { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.addr code { font-size: 15px; padding: 4px 10px; border-radius: 8px; background: var(--room); border: 1px solid var(--line); user-select: all; }
+.btn.small { padding: 4px 10px; font-size: 13px; min-height: 0; }
+.panel h3 { margin: 22px 0 10px; font-size: 15px; }
+.dev-list { display: flex; flex-direction: column; gap: 8px; }
+.dev { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; padding: 12px 16px; border-radius: 12px; background: var(--room); border: 1px solid var(--line); }

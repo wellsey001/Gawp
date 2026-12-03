@@ -17,6 +17,7 @@ import { startWanted } from './wanted.js';
 import { registerPlaybackRoutes, playbackOptions, reportPlaying } from './routes-playback.js';
 import { detect, ACCEL_LABELS } from './hwaccel.js';
 import { als, uid, currentUser, userFromRequest } from './auth.js';
+import { createJellyfin } from './jellyfin.js';
 import { startMonitor } from './downloads.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -278,7 +279,7 @@ function serveFile(req, res, file, cache = 'public, max-age=31536000, immutable'
   fs.createReadStream(file).pipe(res);
 }
 
-async function handleItemImage(req, res, id, kind) {
+async function handleItemImage(req, res, id, kind, sizeHint = null) {
   if (!['poster', 'backdrop', 'still', 'logo'].includes(kind)) throw new HttpError(404, 'Not found');
   const item = getItem(id);
   const ref = item[kind];
@@ -291,7 +292,7 @@ async function handleItemImage(req, res, id, kind) {
     return serveFile(req, res, file, 'public, max-age=86400');
   }
   if (ref.startsWith('tmdb:')) {
-    const size = new URL(req.url, 'http://x').searchParams.get('w') || TMDB_SIZES[kind];
+    const size = sizeHint || new URL(req.url, 'http://x').searchParams.get('w') || TMDB_SIZES[kind];
     return serveFile(req, res, await cachedTmdbImage(size, ref.slice(5)));
   }
   throw new HttpError(404, 'No image');
@@ -542,11 +543,10 @@ function progressItem(id) {
   return item;
 }
 
-route('POST', '/api/items/:id/progress', ({ params, body }) => {
-  const item = progressItem(params.id);
-  reportPlaying(db, item, body);
-  const position = Math.max(0, Number(body.position) || 0);
-  const duration = Number(body.duration) || null;
+/** Save where someone is in a film or episode. Shared with the Jellyfin API. */
+function saveProgress(item, positionSecs, durationSecs) {
+  const position = Math.max(0, Number(positionSecs) || 0);
+  const duration = Number(durationSecs) || null;
   const prev = getState(item.id);
   let played = prev?.played || 0;
   let playCount = prev?.play_count || 0;
@@ -565,11 +565,10 @@ route('POST', '/api/items/:id/progress', ({ params, body }) => {
               played = excluded.played, play_count = excluded.play_count, last_played = excluded.last_played`)
     .run(uid(), item.id, pos, duration, played, playCount);
   return { position: pos, played: !!played };
-}, 'member');
+}
 
-route('POST', '/api/items/:id/played', ({ params, body }) => {
-  const item = getItem(params.id);
-  const played = body.played !== false;
+/** Mark a film/episode (or a whole season/series) watched or not. Shared with the Jellyfin API. */
+function setPlayed(item, played) {
   let ids = [item.id];
   if (item.type === 'series') ids = db.prepare("SELECT id FROM items WHERE series_id = ? AND type = 'episode'").all(item.id).map((r) => r.id);
   if (item.type === 'season') ids = db.prepare("SELECT id FROM items WHERE parent_id = ? AND type = 'episode'").all(item.id).map((r) => r.id);
@@ -579,6 +578,16 @@ route('POST', '/api/items/:id/played', ({ params, body }) => {
     : db.prepare(`UPDATE playstate SET played = 0, position = 0 WHERE user_id = ${uid()} AND item_id = ?`);
   db.exec('BEGIN');
   try { for (const id of ids) stmt.run(id); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
+}
+
+route('POST', '/api/items/:id/progress', ({ params, body }) => {
+  const item = progressItem(params.id);
+  reportPlaying(db, item, body);
+  return saveProgress(item, body.position, body.duration);
+}, 'member');
+
+route('POST', '/api/items/:id/played', ({ params, body }) => {
+  setPlayed(getItem(params.id), body.played !== false);
   return itemDetail(getItem(params.id));
 }, 'member');
 
@@ -621,6 +630,38 @@ registerAuthRoutes({ route, db, HttpError });
 registerWantedRoutes({ route, db, ctx, HttpError });
 registerPlaybackRoutes({ route, db, ctx, HttpError });
 
+// Jellyfin-compatible API for Findroid, Swiftfin, Infuse and the Jellyfin TV apps
+const jellyfin = createJellyfin({
+  db, log, HttpError, send, readJson, getItem, saveProgress, setPlayed, handleItemImage, serveFile, nextEpisode, seriesNextUp, DATA_DIR, PORT,
+  tmdbImage: async (req, res, size, file) => serveFile(req, res, await cachedTmdbImage(size, file)),
+});
+route('GET', '/api/apps', ({ req }) => {
+  const host = req.headers['x-forwarded-host'] || req.headers.host || '';
+  return {
+    enabled: jellyfin.enabled(), serverName: jellyfin.serverName(), address: getSetting(db, 'jf_address', null),
+    suggestedAddress: host ? `${req.headers['x-forwarded-proto'] || 'http'}://${host}` : null,
+    devices: jellyfin.devices(currentUser()), unhandled: currentUser().role === 'admin' ? jellyfin.unhandled.slice(0, 15) : [],
+  };
+}, 'member');
+route('PUT', '/api/apps', ({ body }) => {
+  if (typeof body.enabled === 'boolean') setSetting(db, 'jellyfin_api', body.enabled);
+  if (typeof body.serverName === 'string') setSetting(db, 'server_name', body.serverName.trim().slice(0, 60) || null);
+  if (typeof body.address === 'string') {
+    const a = body.address.trim().replace(/\/+$/, '');
+    if (a && !/^https?:\/\/[^\s/]+(\/[^\s]*)?$/i.test(a)) throw new HttpError(400, 'Type the address like http://192.168.1.20:8420');
+    setSetting(db, 'jf_address', a || null);
+  }
+  return { ok: true };
+});
+route('DELETE', '/api/apps/devices/:id', ({ params }) => {
+  const u = currentUser();
+  const row = db.prepare('SELECT user_id FROM app_tokens WHERE id = ?').get(Number(params.id));
+  if (!row) throw new HttpError(404, 'Not found');
+  if (row.user_id !== u.id && u.role !== 'admin') throw new HttpError(403, 'That’s someone else’s device');
+  db.prepare('DELETE FROM app_tokens WHERE id = ?').run(Number(params.id));
+  return { ok: true };
+}, 'member');
+
 // ---------- server ----------
 
 async function handle(req, res) {
@@ -628,6 +669,8 @@ async function handle(req, res) {
   const pathname = decodeURIComponent(url.pathname);
   const user = currentUser();
   const needUser = () => { if (!user) throw new HttpError(401, 'Sign in first'); };
+
+  if (jellyfin.matches(pathname)) return jellyfin.handle(req, res, url);
 
   let m;
   // Pictures and video need a signed-in user too (the browser sends the session cookie with them).
@@ -685,6 +728,7 @@ server.listen(PORT, HOST, () => {
   scheduleScans();
   startMonitor(ctx);
   startWanted(ctx);
+  jellyfin.startDiscovery();
   detect({ vaapiDevice: getSetting(db, 'vaapi_device', null) }).then((d) => {
     log(`Conversion: ${ACCEL_LABELS[d.best]} (${d.version}). NVIDIA: ${d.nvenc.ok ? 'working' : d.nvenc.error}. VA-API: ${d.vaapi.ok ? `working${d.vaapi.lowPower ? ', low-power' : ''}` : d.vaapi.error}`);
   }).catch((e) => log(`Hardware detection failed: ${e.message}`));

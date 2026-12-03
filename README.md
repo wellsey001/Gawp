@@ -4,7 +4,7 @@
 
 A self-hosted media server with library management built in, so there's no separate Sonarr/Radarr/Jellyseerr stack to run. Named for what you do at the telly.
 
-**Status: chunk 5 of 6.** Gawp scans your folders, fetches posters and details from TMDB, and plays everything in the browser. It also finds and downloads the films and shows you ask for, then renames and files them. Everyone in the house gets their own account and watch progress. Conversion runs on your graphics card when there is one.
+**Status: all 6 chunks done.** Gawp scans your folders, fetches posters and details from TMDB, and plays everything in the browser. It also finds and downloads the films and shows you ask for, then renames and files them. Everyone in the house gets their own account and watch progress. Conversion runs on your graphics card when there is one. Jellyfin apps (Findroid, Swiftfin, Infuse, Jellyfin for Android TV) connect to it as if it were a Jellyfin server.
 
 | Chunk | What it adds | Status |
 |---|---|---|
@@ -13,7 +13,7 @@ A self-hosted media server with library management built in, so there's no separ
 | 3 | qBittorrent and SABnzbd, automatic import and renaming, manual import, upgrades | ✅ Done |
 | 4 | Accounts, indexers, wanted list, quality profiles, automatic search and upgrades | ✅ Done |
 | 5 | Graphics-card conversion (NVIDIA, Intel, AMD), HDR tone-mapping, quality picker, Now playing | ✅ Done |
-| 6 | Jellyfin API compatibility, so Findroid, Swiftfin and Infuse work | Next |
+| 6 | Jellyfin API compatibility, so Findroid, Swiftfin and Infuse work | ✅ Done |
 
 ## Running it on Unraid
 
@@ -63,6 +63,7 @@ GAWP_TMDB_API=http://localhost:9999/3 GAWP_TMDB_IMAGES=http://localhost:9999/t/p
 | `GAWP_X264_PRESET` | `veryfast` | x264 speed/quality trade-off when converting (`ultrafast` for weak CPUs). Also in Settings → Playback |
 | `GAWP_HW_ACCEL` | `auto` | `auto`, `nvenc`, `vaapi` or `cpu`. Also in Settings → Playback |
 | `GAWP_FFMPEG` / `GAWP_FFPROBE` | jellyfin-ffmpeg if installed, else `ffmpeg` | Use a different FFmpeg |
+| `GAWP_DISCOVERY` | `1` | Set to `0` to stop answering Jellyfin apps looking for servers on UDP 7359 |
 
 ## Accounts
 
@@ -172,6 +173,33 @@ Keyboard: space or K play/pause, ← → 5s, J L 10s, ↑ ↓ volume, F fullscre
 
 Something is "watched" at 90%. You can resume anything you stopped after the first 20 seconds.
 
+## Phone and TV apps
+
+Gawp answers the parts of the Jellyfin API that apps use for films and TV, so you don't need a Gawp app:
+
+| App | Platform |
+|---|---|
+| [Findroid](https://github.com/jarnedemeulemeester/findroid) | Android phones and tablets |
+| Jellyfin for Android TV | Android TV, Google TV, Fire TV |
+| Swiftfin | iPhone, iPad, Apple TV |
+| Infuse | iPhone, iPad, Apple TV, Mac |
+
+In the app, add a **Jellyfin** server, type Gawp's address (`http://192.168.1.20:8420`, the same one you use in the browser) and sign in with your Gawp username and password. Settings → Apps shows the address and every signed-in device, and you can sign a device out from there.
+
+Progress, watched and favourites are shared with the web app, per person. The app plays files directly whenever it can (Findroid always does, using its own player, so 4K HEVC and every audio format work on the phone without the server doing anything). Apps that ask for something else get a converted stream on your graphics card, the same as the browser.
+
+Subtitles from inside the file or next to it show up in the app. Text subtitles are handed over as `.srt` or `.ass` when the app asks for them that way.
+
+Apps on the same network can find Gawp on their own over UDP port 7359. In Docker's bridge mode add that port to the container and type Gawp's real address in Settings → Apps, because the container doesn't know the address your server has on the network.
+
+Not supported through apps: music, live TV, collections, SyncPlay, Quick Connect, trickplay previews, and the admin dashboard. The app's own settings screens for the server won't do anything; use Gawp's web page for those. Gawp tells the apps it is Jellyfin 12.4.0, the version Findroid's current SDK expects.
+
+`test/jellyfin-replay.js` signs in as Findroid does and runs through its calls, checking every reply against the Jellyfin SDK's data models (taken from SDK 1.9.4, which Findroid uses):
+
+```bash
+node test/jellyfin-replay.js http://localhost:8420 yourname yourpassword
+```
+
 ## How files are recognised
 
 Gawp works best with the layouts Radarr, Sonarr and Jellyfin already use, but it copes with scene names too.
@@ -205,8 +233,9 @@ src/
   tmdb.js      TMDB client and best-match scoring
   probe.js     ffprobe summary (codecs, HDR, audio and subtitle tracks)
   db.js        SQLite schema and migrations (Node's built-in node:sqlite)
+  jellyfin.js  Jellyfin-compatible API for phone and TV apps, plus local discovery
 web/           single-page UI, no build step
-test/          parser tests and a fake TMDB server
+test/          unit tests, fake TMDB / indexer / download clients, Jellyfin app replay
 ```
 
 ## Known gaps
@@ -221,3 +250,4 @@ test/          parser tests and a fake TMDB server
 - Picture subtitles (PGS/DVD) are drawn on by converting, which hasn't been tested on real Blu-ray rips yet.
 - Daily shows (`Show 2024-03-15.mkv`) are grouped by year and don't get per-episode details yet.
 - Anime absolute numbering (`Show - 105.mkv`) isn't handled yet.
+- Jellyfin apps that need HLS for converted video (older Swiftfin builds with the native player) get a plain MP4 stream instead. Direct play is unaffected. Tested against Findroid's calls and data models; Swiftfin, Infuse and the TV app haven't been tried on real devices yet.

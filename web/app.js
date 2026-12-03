@@ -3,6 +3,7 @@ import { openPlayer, clock } from './player.js';
 import { setup as setupDownloads, downloadsPage, importPage, stopDownloads, clientsPanel, namingPanel } from './downloads.js';
 import { setup as setupAccount, authScreen, accountPanel, usersPanel, signOut } from './account.js';
 import { setup as setupActivity, activityPage, stopActivity, playbackPanel } from './activity.js';
+import { setup as setupApps, appsPanel } from './apps.js';
 import { setup as setupWanted, discoverPage, wantedPage, wantedItemPage, indexersPanel, profilesPanel, requestsPanel } from './wanted.js';
 const app = document.getElementById('app');
 const nav = document.getElementById('nav');
@@ -466,8 +467,9 @@ function folderPicker(start) {
 
 async function settingsPage() {
   if (me.role !== 'admin') {
-    app.innerHTML = '<div class="page settings"><h1 class="page-title">Your account</h1><section class="panel" id="account-panel"></section></div>';
+    app.innerHTML = '<div class="page settings"><h1 class="page-title">Your account</h1><section class="panel" id="account-panel"></section><section class="panel" id="apps-panel"></section></div>';
     accountPanel(app.querySelector('#account-panel'), me);
+    appsPanel(app.querySelector('#apps-panel'), me).catch((err) => { app.querySelector('#apps-panel').textContent = err.message; });
     return;
   }
   const [s, status] = await Promise.all([api('/settings'), api('/scan/status')]);
@@ -514,6 +516,7 @@ async function settingsPage() {
     <section class="panel" id="requests-panel"></section>
     <section class="panel" id="naming-panel"></section>
     <section class="panel" id="playback-panel"></section>
+    <section class="panel" id="apps-panel"></section>
 
     <section class="panel">
       <h2>Artwork and details</h2>
@@ -546,6 +549,9 @@ async function settingsPage() {
     if (params.get('section') === 'playback') app.querySelector('#playback-panel').scrollIntoView({ block: 'start' });
   }).catch(() => {});
   usersPanel(app.querySelector('#users-panel'), me).catch(() => {});
+  appsPanel(app.querySelector('#apps-panel'), me).then(() => {
+    if (params.get('section') === 'apps') app.querySelector('#apps-panel').scrollIntoView({ block: 'start' });
+  }).catch((err) => { app.querySelector('#apps-panel').textContent = err.message; });
   accountPanel(app.querySelector('#account-panel'), me);
 
   const chosen = app.querySelector('#chosen');
@@ -651,6 +657,7 @@ window.addEventListener('gawp:signedout', () => { if (me) location.reload(); });
   setupDownloads(helpers);
   setupWanted(helpers);
   setupActivity(helpers);
+  setupApps(helpers);
   let state;
   try { state = await api('/auth/state'); } catch { state = { setupNeeded: false, user: null }; }
   me = state.user || await authScreen(state);

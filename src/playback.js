@@ -211,9 +211,15 @@ function runFfmpeg(args, timeoutMs) {
   });
 }
 
+const SUB_FORMATS = { vtt: 'webvtt', srt: 'srt', ass: 'ass', ssa: 'ass' };
+
 /** Convert a subtitle track to WebVTT (cached on disk — embedded tracks need a full read of the file). */
-export async function subtitleVtt(file, key, cacheDir) {
-  const dest = path.join(cacheDir, 'subs', `${file.id}-${key}-${file.mtime}.vtt`);
+export function subtitleVtt(file, key, cacheDir) { return subtitleFile(file, key, cacheDir, 'vtt'); }
+
+/** Convert a subtitle track to vtt, srt or ass (for Jellyfin apps), cached on disk. */
+export async function subtitleFile(file, key, cacheDir, ext = 'vtt') {
+  if (!SUB_FORMATS[ext]) throw Object.assign(new Error('Unsupported subtitle format'), { status: 400 });
+  const dest = path.join(cacheDir, 'subs', `${file.id}-${key}-${file.mtime}.${ext}`);
   if (fs.existsSync(dest)) return dest;
   if (vttInflight.has(dest)) return vttInflight.get(dest);
   const job = (async () => {
@@ -230,10 +236,10 @@ export async function subtitleVtt(file, key, cacheDir) {
       input = file.path;
       map = `0:${Number(key.slice(1))}`;
     }
-    let r = await runFfmpeg(['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', input, '-map', map, '-f', 'webvtt', tmp], 10 * 60_000);
+    let r = await runFfmpeg(['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', input, '-map', map, '-f', SUB_FORMATS[ext], tmp], 10 * 60_000);
     if (r.err && key.startsWith('x')) {
       // Old .srt files are often Windows-1252 rather than UTF-8
-      r = await runFfmpeg(['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-sub_charenc', 'CP1252', '-i', input, '-map', map, '-f', 'webvtt', tmp], 60_000);
+      r = await runFfmpeg(['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-sub_charenc', 'CP1252', '-i', input, '-map', map, '-f', SUB_FORMATS[ext], tmp], 60_000);
     }
     if (r.err) {
       await fsp.rm(tmp, { force: true });
