@@ -90,7 +90,18 @@ const NAMES = { h264: 'H.264', hevc: 'HEVC', av1: 'AV1', vp9: 'VP9', mpeg2video:
 const nice = (c) => NAMES[c] || (c || '').toUpperCase();
 
 /** Decide how to play a file. Returns { mode, audioCopy, reason }. */
-export function plan(file, { audioIndex, burnIndex, forceAtLeast } = {}) {
+/** Quality choices. "Original" plays the file as it is whenever the browser can. */
+export const QUALITY_PRESETS = [
+  { key: 'original', label: 'Original' },
+  { key: '2160-40', label: '4K', height: 2160, bitrate: 40000 },
+  { key: '1080-20', label: '1080p', height: 1080, bitrate: 20000 },
+  { key: '1080-10', label: '1080p', height: 1080, bitrate: 10000 },
+  { key: '720-4', label: '720p', height: 720, bitrate: 4000 },
+  { key: '480-1.5', label: '480p', height: 480, bitrate: 1500 },
+];
+export const mbps = (kbps) => `${kbps >= 10000 ? Math.round(kbps / 1000) : (kbps / 1000).toFixed(1).replace(/\.0$/, '')} Mbps`;
+
+export function plan(file, { audioIndex, burnIndex, forceAtLeast, quality } = {}) {
   const v = file.video;
   const firstAudio = file.audio[0];
   const audio = file.audio.find((a) => a.index === audioIndex) || firstAudio;
@@ -101,6 +112,11 @@ export function plan(file, { audioIndex, burnIndex, forceAtLeast } = {}) {
   const atLeast = (m) => (forceAtLeast && order.indexOf(forceAtLeast) > order.indexOf(m) ? forceAtLeast : m);
 
   if (burnIndex != null) return { mode: 'transcode', audioCopy: aOk, reason: 'Drawing picture subtitles onto the video' };
+  // A lower quality than the file means converting (only worth it if it really is lower).
+  const srcKbps = file.bitrate ? file.bitrate / 1000 : Infinity;
+  if (quality?.height && v && (quality.height < (v.height || 0) - 8 || quality.bitrate < srcKbps * 0.9)) {
+    return { mode: 'transcode', audioCopy: aOk, reason: `Converting to ${quality.label} at ${mbps(quality.bitrate)}` };
+  }
   if (!v) return { mode: atLeast('remux'), audioCopy: aOk, reason: 'Audio only' };
   if (!vOk) return { mode: 'transcode', audioCopy: aOk, reason: `Converting: this browser can't play ${nice(v.codec)}${v.bitDepth > 8 ? ' 10-bit' : ''} video` };
   const usingFirstAudio = !audio || audio === firstAudio;
@@ -280,7 +296,13 @@ export async function openPlayer(root, itemId, params) {
   if (prefSubLang) subPick = subs.find((s) => (s.language || '').startsWith(prefSubLang) && s.kind === 'text' && !s.forced) || subs.find((s) => (s.language || '').startsWith(prefSubLang) && s.kind === 'text');
   if (!subPick) subPick = subs.find((s) => s.forced && s.kind === 'text' && (!audioLang || (s.language || '').startsWith(audioLang))) || null;
 
+  const settings = await api('/settings').catch(() => ({}));
+  const playId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  const srcHeight = file.video?.height || 0;
+  // Only offer qualities at or below the file's own resolution.
+  const presets = QUALITY_PRESETS.filter((q) => !q.height || (q.height === 2160 ? srcHeight > 2000 : q.height <= Math.max(srcHeight, 480)));
   const state = {
+    quality: presets.find((q) => q.key === store.get('quality', 'original')) || presets[0],
     audioIndex: audioPick ? audioPick.index : null,
     sub: subPick,
     cues: [],
@@ -357,14 +379,14 @@ export async function openPlayer(root, itemId, params) {
     loader?.abort();
     loader = null;
     const burnIndex = state.sub?.kind === 'image' && !state.sub.external ? state.sub.index : null;
-    state.plan = plan(file, { audioIndex: state.audioIndex, burnIndex, forceAtLeast });
+    state.plan = plan(file, { audioIndex: state.audioIndex, burnIndex, forceAtLeast, quality: state.quality.height ? state.quality : null });
     errorEl.hidden = true;
     spinner.hidden = false;
     const wasPaused = state.started && video.paused;
     at = Math.max(0, Math.min(at, Math.max(0, duration() - 2)));
     if (state.plan.mode === 'direct') {
       state.offset = 0;
-      video.src = `/media/${file.id}/direct`;
+      video.src = `/media/${file.id}/direct?play=${playId}`;
       video.addEventListener('loadedmetadata', () => { if (at) video.currentTime = at; }, { once: true });
     } else {
       let start = at;
@@ -377,6 +399,13 @@ export async function openPlayer(root, itemId, params) {
       if (state.audioIndex != null) qs.set('audio', state.audioIndex);
       if (state.plan.audioCopy) qs.set('acopy', '1');
       if (burnIndex != null) qs.set('burn', burnIndex);
+      qs.set('play', playId);
+      if (state.plan.mode === 'transcode') {
+        // With a graphics card converting, keep 4K as 4K; on the CPU, 1080p is the sensible ceiling.
+        const ceiling = settings.transcodeAccel && settings.transcodeAccel !== 'cpu' ? 2160 : 1080;
+        qs.set('height', state.quality.height || ceiling);
+        if (state.quality.bitrate) qs.set('bitrate', state.quality.bitrate);
+      }
       const url = `/media/${file.id}/stream?${qs}`;
       const mime = outputMime(file, state.plan, state.audioIndex);
       if (StreamLoader.supported(mime)) {
@@ -397,6 +426,7 @@ export async function openPlayer(root, itemId, params) {
     if (!wasPaused) video.play().catch(() => showBigPlay(true));
     state.started = true;
     renderTracks();
+    report(true); // so "Now playing" shows it straight away, even while it's still buffering
   }
 
   function seekTo(t) {
@@ -441,7 +471,9 @@ export async function openPlayer(root, itemId, params) {
     const audioItems = file.audio.map((a) => `<button role="menuitemradio" aria-checked="${a.index === state.audioIndex}" data-audio="${a.index}">${esc(trackLabel(a, 'audio'))}</button>`).join('');
     const subItems = [`<button role="menuitemradio" aria-checked="${!state.sub}" data-sub="">Off</button>`]
       .concat(subs.map((s) => `<button role="menuitemradio" aria-checked="${state.sub?.key === s.key}" data-sub="${s.key}">${esc(trackLabel(s, 'sub'))}</button>`)).join('');
+    const qualityItems = presets.length > 1 ? presets.map((q) => `<button role="menuitemradio" aria-checked="${q.key === state.quality.key}" data-quality="${q.key}">${q.height ? `${q.label}, ${mbps(q.bitrate)}` : `Original${srcHeight ? ` (${srcHeight >= 2000 ? '4K' : `${srcHeight}p`}${file.video?.hdr ? ' HDR' : ''}${file.bitrate ? `, ${mbps(file.bitrate / 1000)}` : ''})` : ''}`}</button>`).join('') : '';
     tracksEl.innerHTML = `<div class="tracks-cols">
+      ${qualityItems ? `<div><h3>Quality</h3>${qualityItems}</div>` : ''}
       ${file.audio.length > 1 ? `<div><h3>Audio</h3>${audioItems}</div>` : ''}
       <div><h3>Subtitles</h3>${subItems}</div></div>
       <p class="tracks-mode">${esc(state.plan?.reason || '')}</p>`;
@@ -449,6 +481,12 @@ export async function openPlayer(root, itemId, params) {
       state.audioIndex = Number(b.dataset.audio);
       const a = file.audio.find((x) => x.index === state.audioIndex);
       if (a?.language) store.set('audioLang', a.language);
+      toggleTracks(false);
+      load(now());
+    }));
+    tracksEl.querySelectorAll('[data-quality]').forEach((b) => b.addEventListener('click', () => {
+      state.quality = presets.find((q) => q.key === b.dataset.quality) || presets[0];
+      store.set('quality', state.quality.key);
       toggleTracks(false);
       load(now());
     }));
@@ -513,7 +551,14 @@ export async function openPlayer(root, itemId, params) {
     if (!d || !state.started) return;
     if (!force && Date.now() - state.lastReport < 10_000) return;
     state.lastReport = Date.now();
-    const body = JSON.stringify({ position: t, duration: d });
+    const ua = navigator.userAgent;
+    const device = /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iPhone/iPad' : /Windows/.test(ua) ? 'Windows' : /Mac OS/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : '';
+    const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : '';
+    const body = JSON.stringify({
+      position: t, duration: d, playId, paused: video.paused, ended: !!state.destroyed,
+      mode: state.plan?.mode, reason: state.plan?.reason, quality: state.quality.height ? `${state.quality.label} ${mbps(state.quality.bitrate)}` : 'Original',
+      device: [browser, device].filter(Boolean).join(' on '),
+    });
     // keepalive lets this finish even as the page closes
     fetch(`/api/items/${item.id}/progress`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-gawp': '1' }, body, keepalive: true }).catch(() => {});
   }
@@ -636,6 +681,8 @@ export async function openPlayer(root, itemId, params) {
   };
   document.addEventListener('fullscreenchange', onFs);
   const onHide = () => report(true);
+  // Keep the activity page up to date even while paused.
+  const beat = setInterval(() => report(true), 20_000);
   window.addEventListener('pagehide', onHide);
 
   // ----- video events -----
@@ -697,6 +744,7 @@ export async function openPlayer(root, itemId, params) {
   return function destroy() {
     state.destroyed = true;
     report(true);
+    clearInterval(beat);
     cancelAnimationFrame(raf);
     clearInterval(state.nextTimer);
     clearTimeout(idleTimer);

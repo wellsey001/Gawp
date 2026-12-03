@@ -2,6 +2,7 @@
 import { openPlayer, clock } from './player.js';
 import { setup as setupDownloads, downloadsPage, importPage, stopDownloads, clientsPanel, namingPanel } from './downloads.js';
 import { setup as setupAccount, authScreen, accountPanel, usersPanel, signOut } from './account.js';
+import { setup as setupActivity, activityPage, stopActivity, playbackPanel } from './activity.js';
 import { setup as setupWanted, discoverPage, wantedPage, wantedItemPage, indexersPanel, profilesPanel, requestsPanel } from './wanted.js';
 const app = document.getElementById('app');
 const nav = document.getElementById('nav');
@@ -51,6 +52,7 @@ const ICONS = {
   play: '<path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z" fill="currentColor" stroke="none"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   wanted: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M11 8v6M8 11h6"/>',
+  activity: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>',
   restart: '<path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4.5h4.5"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
@@ -114,6 +116,7 @@ function renderNav() {
     + libraries.map((l) => `<li><a href="#/library/${l.id}"${current(`/library/${l.id}`)}>${icon(l.type)}<span>${esc(l.name)}</span>
         <span class="count">${l.type === 'movies' ? l.counts.movies : l.counts.series}</span></a></li>`).join('')
     + `<li><a href="#/wanted"${route.startsWith('/wanted') || route.startsWith('/discover') ? ' aria-current="page"' : ''}>${icon('wanted')}<span>Wanted</span></a></li>`
+    + (admin ? `<li class="nav-admin"><a href="#/activity"${route.startsWith('/activity') ? ' aria-current="page"' : ''}>${icon('activity')}<span>Now playing</span></a></li>` : '')
     + (admin && (dlSummary.clients || dlSummary.active || dlSummary.attention) ? `<li><a href="#/downloads"${route.startsWith('/downloads') || route.startsWith('/import') ? ' aria-current="page"' : ''}>${icon('download')}<span>Downloads</span>
         ${dlSummary.attention ? `<span class="count alert" title="Needs you">${dlSummary.attention}</span>` : dlSummary.active ? `<span class="count">${dlSummary.active}</span>` : ''}</a></li>` : '');
   document.querySelector('.nav-settings span').textContent = admin ? 'Settings' : 'Account';
@@ -510,6 +513,7 @@ async function settingsPage() {
     <section class="panel" id="profiles-panel"></section>
     <section class="panel" id="requests-panel"></section>
     <section class="panel" id="naming-panel"></section>
+    <section class="panel" id="playback-panel"></section>
 
     <section class="panel">
       <h2>Artwork and details</h2>
@@ -538,6 +542,9 @@ async function settingsPage() {
   }).catch(() => {});
   profilesPanel(app.querySelector('#profiles-panel')).catch(() => {});
   requestsPanel(app.querySelector('#requests-panel')).catch(() => {});
+  playbackPanel(app.querySelector('#playback-panel')).then(() => {
+    if (params.get('section') === 'playback') app.querySelector('#playback-panel').scrollIntoView({ block: 'start' });
+  }).catch(() => {});
   usersPanel(app.querySelector('#users-panel'), me).catch(() => {});
   accountPanel(app.querySelector('#account-panel'), me);
 
@@ -605,6 +612,7 @@ async function router({ quiet = false } = {}) {
   clearInterval(heroTimer);
   if (pageCleanup) { const c = pageCleanup; pageCleanup = null; c(); }
   stopDownloads();
+  stopActivity();
   const hash = location.hash.slice(1) || '/';
   const [pathPart, queryPart] = hash.split('?');
   const params = new URLSearchParams(queryPart || '');
@@ -618,6 +626,7 @@ async function router({ quiet = false } = {}) {
     else if (pathPart === '/settings') await settingsPage();
     else if (pathPart === '/downloads') await downloadsPage();
     else if (pathPart === '/discover') await discoverPage(params);
+    else if (pathPart === '/activity') await activityPage();
     else if (pathPart === '/wanted') await wantedPage(params);
     else if ((m = pathPart.match(/^\/wanted\/(\d+)$/))) await wantedItemPage(m[1], params);
     else if (pathPart === '/import') await importPage(params);
@@ -641,6 +650,7 @@ window.addEventListener('gawp:signedout', () => { if (me) location.reload(); });
   setupAccount(helpers);
   setupDownloads(helpers);
   setupWanted(helpers);
+  setupActivity(helpers);
   let state;
   try { state = await api('/auth/state'); } catch { state = { setupNeeded: false, user: null }; }
   me = state.user || await authScreen(state);

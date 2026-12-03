@@ -4,8 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 
-const FFMPEG = process.env.GAWP_FFMPEG || 'ffmpeg';
-const FFPROBE = process.env.GAWP_FFPROBE || 'ffprobe';
+import { FFMPEG, FFPROBE, buildArgs } from './hwaccel.js';
 const MAX_TRANSCODES = Number(process.env.GAWP_MAX_TRANSCODES || 3);
 
 export const TEXT_SUB_CODECS = new Set(['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text', 'microdvd', 'subviewer', 'jacosub', 'sami', 'realtext', 'stl']);
@@ -82,60 +81,79 @@ export function findKeyframe(filePath, t) {
  *   mode 'remux'     — copy video (cheap: no re-encoding), audio copied or converted to AAC
  *   mode 'transcode' — re-encode video to H.264 (for codecs the browser can't play, or to burn in picture subtitles)
  */
-export function ffmpegStream(req, res, { filePath, probe, mode, start = 0, audioIndex = null, audioCopy = false, burnIndex = null, maxHeight = 1080, log = console.log }) {
+/**
+ * Stream fragmented MP4 from FFmpeg.
+ *   mode 'remux'     — copy video (cheap: no re-encoding), audio copied or converted to AAC
+ *   mode 'transcode' — re-encode video to H.264 on the GPU or CPU (codecs the browser can't play,
+ *                      a lower quality, HDR to SDR, or picture subtitles to draw on)
+ * If a hardware conversion fails before sending anything, it quietly retries on the CPU.
+ */
+export function ffmpegStream(req, res, opts) {
+  const { filePath, mode, log = console.log } = opts;
+  const limit = Number(opts.maxTranscodes || MAX_TRANSCODES);
   const transcodes = [...sessions.values()].filter((s) => s.mode === 'transcode').length;
-  if (mode === 'transcode' && transcodes >= MAX_TRANSCODES) {
+  if (mode === 'transcode' && transcodes >= limit) {
     res.writeHead(503, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ error: `Already converting ${transcodes} videos. Stop one and try again.` }));
   }
-  const video = probe?.video;
-  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin'];
-  if (start > 0) args.push('-ss', start.toFixed(3));
-  args.push('-i', filePath);
-
-  const scale = `scale=-2:'min(${maxHeight},ih)'`;
-  if (mode === 'transcode') {
-    if (burnIndex !== null) {
-      // Picture subtitles (PGS/DVD) get drawn onto the video, scaled to fit.
-      args.push('-filter_complex', `[0:v:0][0:${burnIndex}]scale2ref[base][sub];[base][sub]overlay=eof_action=pass,${scale.replace(/'/g, '')},format=yuv420p[v]`, '-map', '[v]');
-    } else {
-      args.push('-map', '0:v:0', '-vf', `${scale},format=yuv420p`);
-    }
-    args.push('-c:v', 'libx264', '-preset', process.env.GAWP_X264_PRESET || 'veryfast', '-crf', '22',
-      '-maxrate', '12M', '-bufsize', '24M', '-profile:v', 'high', '-g', '48', '-keyint_min', '48', '-sc_threshold', '0');
-  } else {
-    args.push('-map', '0:v:0', '-c:v', 'copy');
-    if (video?.codec === 'hevc') args.push('-tag:v', 'hvc1');
-  }
-
-  if (audioIndex !== null) args.push('-map', `0:${audioIndex}`);
-  else args.push('-map', '0:a:0?');
-  if (audioCopy) args.push('-c:a', 'copy');
-  else args.push('-c:a', 'aac', '-b:a', '192k', '-ac', '2');
-
-  args.push('-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
-    '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '2000000',
-    'pipe:1');
-
-  const proc = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  const id = nextSession++;
-  const session = { id, mode, file: path.basename(filePath), start, startedAt: Date.now(), proc };
-  sessions.set(id, session);
-  let stderr = '';
-  proc.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
-
-  res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store', 'x-gawp-mode': mode });
-  proc.stdout.pipe(res);
-
-  const stop = () => { if (proc.exitCode === null) proc.kill('SIGKILL'); };
+  let closed = false;
+  let current = null;
+  const stop = () => { closed = true; if (current && current.exitCode === null) current.kill('SIGKILL'); };
   req.on('close', stop);
   res.on('close', stop);
-  proc.on('error', (err) => { log(`ffmpeg failed to start: ${err.message}`); res.destroy(); });
-  proc.on('close', (code, signal) => {
-    sessions.delete(id);
-    if (code && !signal) log(`ffmpeg (${mode}) exited ${code} for ${path.basename(filePath)}: ${stderr.trim().split('\n').slice(-3).join(' | ')}`);
-    res.end();
-  });
+
+  const attempt = (accel) => {
+    const built = buildArgs({ ...opts, accel });
+    const proc = spawn(FFMPEG, built.args, { stdio: ['ignore', 'pipe', 'pipe', 'pipe'] });
+    current = proc;
+    const id = nextSession++;
+    const session = {
+      id, mode, accel: built.accel, tonemapped: built.tonemapped, height: built.height, bitrate: built.bitrate,
+      file: path.basename(filePath), start: opts.start || 0, startedAt: Date.now(), proc,
+      playId: opts.playId || null, userId: opts.userId || null, fps: null, speed: null, outTime: 0,
+    };
+    sessions.set(id, session);
+    let stderr = '';
+    let sent = false;
+    proc.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
+    // -progress gives key=value lines every couple of seconds: how fast we're converting.
+    let buf = '';
+    proc.stdio[3].on('data', (d) => {
+      buf += d;
+      const lines = buf.split('\n');
+      buf = lines.pop();
+      for (const l of lines) {
+        const [k, v] = l.split('=');
+        if (k === 'fps') session.fps = Number(v) || null;
+        else if (k === 'speed') session.speed = parseFloat(v) || null;
+        else if (k === 'out_time_us') session.outTime = Number(v) / 1e6 || session.outTime;
+      }
+    });
+    proc.stdout.on('data', (chunk) => {
+      if (!sent) {
+        sent = true;
+        res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store', 'x-gawp-mode': mode, 'x-gawp-accel': built.accel });
+      }
+      if (!res.write(chunk)) { proc.stdout.pause(); res.once('drain', () => proc.stdout.resume()); }
+    });
+    proc.on('error', (err) => { log(`ffmpeg failed to start: ${err.message}`); });
+    proc.on('close', (code, signal) => {
+      sessions.delete(id);
+      if (closed) return res.end();
+      if (code && !signal) {
+        const why = stderr.trim().split('\n').slice(-3).join(' | ');
+        if (!sent && built.accel !== 'cpu' && built.accel !== 'none') {
+          log(`${built.accel} conversion failed for ${path.basename(filePath)}, trying the CPU: ${why}`);
+          opts.onFallback?.(built.accel, why);
+          return attempt('cpu');
+        }
+        log(`ffmpeg (${mode}/${built.accel}) exited ${code} for ${path.basename(filePath)}: ${why}`);
+        if (!sent) { res.writeHead(500, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: 'Conversion failed. The server log says why.' })); }
+      }
+      res.end();
+    });
+  };
+  attempt(mode === 'transcode' ? opts.accel || 'cpu' : 'none');
 }
 
 // ---------- subtitles ----------

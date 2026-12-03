@@ -2,7 +2,7 @@
 // to decide between direct play, remux and transcode.
 import { execFile } from 'node:child_process';
 
-const FFPROBE = process.env.GAWP_FFPROBE || 'ffprobe';
+import { FFPROBE } from './hwaccel.js';
 
 export function probeFile(filePath, timeoutMs = 60_000) {
   return new Promise((resolve) => {

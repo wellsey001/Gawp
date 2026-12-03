@@ -4,7 +4,7 @@
 
 A self-hosted media server with library management built in, so there's no separate Sonarr/Radarr/Jellyseerr stack to run. Named for what you do at the telly.
 
-**Status: chunk 4 of 6.** Gawp scans your folders, fetches posters and details from TMDB, and plays everything in the browser. It also finds and downloads the films and shows you ask for, then renames and files them. Everyone in the house gets their own account and watch progress.
+**Status: chunk 5 of 6.** Gawp scans your folders, fetches posters and details from TMDB, and plays everything in the browser. It also finds and downloads the films and shows you ask for, then renames and files them. Everyone in the house gets their own account and watch progress. Conversion runs on your graphics card when there is one.
 
 | Chunk | What it adds | Status |
 |---|---|---|
@@ -12,8 +12,8 @@ A self-hosted media server with library management built in, so there's no separ
 | 2 | Playback in the browser: direct play, repackaging, conversion, subtitles, resume | ✅ Done |
 | 3 | qBittorrent and SABnzbd, automatic import and renaming, manual import, upgrades | ✅ Done |
 | 4 | Accounts, indexers, wanted list, quality profiles, automatic search and upgrades | ✅ Done |
-| 5 | Hardware-accelerated conversion (Intel QSV, NVIDIA), HDR tone-mapping, quality picker | Next |
-| 6 | Jellyfin API compatibility, so Findroid, Swiftfin and Infuse work | |
+| 5 | Graphics-card conversion (NVIDIA, Intel, AMD), HDR tone-mapping, quality picker, Now playing | ✅ Done |
+| 6 | Jellyfin API compatibility, so Findroid, Swiftfin and Infuse work | Next |
 
 ## Running it on Unraid
 
@@ -60,7 +60,9 @@ GAWP_TMDB_API=http://localhost:9999/3 GAWP_TMDB_IMAGES=http://localhost:9999/t/p
 | `GAWP_SCAN_ON_START` | `1` | Set to `0` to skip the scan at startup |
 | `GAWP_MAX_TRANSCODES` | `3` | How many videos can be converted at once |
 | `GAWP_DOWNLOAD_POLL` | `15` | Seconds between checks on the download clients |
-| `GAWP_X264_PRESET` | `veryfast` | x264 speed/quality trade-off when converting (`ultrafast` for weak CPUs) |
+| `GAWP_X264_PRESET` | `veryfast` | x264 speed/quality trade-off when converting (`ultrafast` for weak CPUs). Also in Settings → Playback |
+| `GAWP_HW_ACCEL` | `auto` | `auto`, `nvenc`, `vaapi` or `cpu`. Also in Settings → Playback |
+| `GAWP_FFMPEG` / `GAWP_FFPROBE` | jellyfin-ffmpeg if installed, else `ffmpeg` | Use a different FFmpeg |
 
 ## Accounts
 
@@ -124,6 +126,34 @@ Hardlinks only work when the download and the library are on the same filesystem
 
 Then map `/mnt/user/data` to `/data` in Gawp *and* in the download clients, and use `/data/media/...` for your libraries.
 
+## Graphics card conversion
+
+The Docker image includes [jellyfin-ffmpeg](https://github.com/jellyfin/jellyfin-ffmpeg), so Gawp can convert video on:
+
+- **NVIDIA** cards (NVENC). Decoding, scaling and HDR tone-mapping all happen on the card.
+- **Intel** graphics and **AMD** cards (VA-API). On Intel, HDR tone-mapping happens on the chip too.
+- **The CPU**, if there's no graphics card. This always works, but it's slow, especially for 4K HDR.
+
+Gawp doesn't take the setting's word for it. At startup, and when you press **Check again** in **Settings → Playback**, it runs a short real conversion on each option and uses the best one that works. If a graphics-card conversion fails anyway, it quietly retries on the CPU, and the Playback settings show why.
+
+### Giving the container your graphics card on Unraid
+
+**Intel or AMD:** edit the container, switch on Advanced View, and add `--device=/dev/dri` to **Extra Parameters**. If Gawp then says it can't open the device, it shows the exact `--group-add=…` to add as well.
+
+**NVIDIA:**
+
+1. Install the **Nvidia-Driver** plugin from Community Apps, then reboot.
+2. Add `--runtime=nvidia` to **Extra Parameters**.
+3. Set `NVIDIA_VISIBLE_DEVICES` to your GPU's UUID, shown in the plugin. Leave `NVIDIA_DRIVER_CAPABILITIES` as `all`.
+
+### Quality and HDR
+
+The player's subtitles menu also has a **Quality** list: Original, 4K, 1080p, 720p and 480p at a few bitrates. Lower qualities help over a slow connection. Gawp remembers your choice for each device.
+
+HDR files that need converting are tone-mapped to normal (SDR) colour so they don't look washed out. You can turn this off under **Settings → Playback**.
+
+**Now playing** in the sidebar shows who's watching what, and how each stream is being played. For conversions it shows the speed, where 1.0× means it's keeping up exactly. Anything below that will buffer, and the page warns you. There's also a Stop button for conversions.
+
 ## How playback works
 
 The player works out what your browser can handle and picks the cheapest option:
@@ -132,7 +162,7 @@ The player works out what your browser can handle and picks the cheapest option:
 |---|---|---|
 | **Direct play** | MP4/WebM the browser supports, default audio track | None, the file is sent as-is |
 | **Repackage** | MKV (or another audio track, or audio the browser can't play) with a supported picture | Very low, the picture isn't re-encoded |
-| **Convert** | Picture codec the browser can't play (e.g. HEVC in Firefox, 10-bit H.264, MPEG-2), or picture subtitles (PGS/DVD) to draw on | High, uses the CPU for now |
+| **Convert** | Picture codec the browser can't play (e.g. HEVC in Firefox, 10-bit H.264, MPEG-2), a lower quality you picked, or picture subtitles (PGS/DVD) to draw on | Low on a graphics card, high on the CPU |
 
 If a mode fails, it falls back to the next one automatically. Repackaged and converted streams go through Media Source Extensions, so anything already loaded can be rewound instantly, and FFmpeg pauses when the player is 90 seconds ahead.
 
@@ -186,8 +216,8 @@ test/          parser tests and a fake TMDB server
 - No Prowlarr sync yet. Each indexer is added by hand.
 - RAR'd releases need unpacking first. SABnzbd does this itself; for torrents use something like Unpackerr.
 - Only qBittorrent and SABnzbd so far. Transmission, Deluge and NZBGet could follow.
-- Converting uses the CPU only for now. A 4K HEVC file will struggle on a weak CPU. Hardware conversion comes in chunk 5.
-- HDR files that need converting will look washed out until tone-mapping lands.
+- Dolby Vision profile 5 files (some streaming rips) can't be tone-mapped correctly yet, so colours will look off when converted. Profile 7 and 8 files use their HDR10 layer and are fine.
+- Intel Quick Sync (QSV) isn't used directly. VA-API drives the same hardware on Linux and is more reliable in containers.
 - Picture subtitles (PGS/DVD) are drawn on by converting, which hasn't been tested on real Blu-ray rips yet.
 - Daily shows (`Show 2024-03-15.mkv`) are grouped by year and don't get per-episode details yet.
 - Anime absolute numbering (`Show - 105.mkv`) isn't handled yet.

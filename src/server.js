@@ -14,6 +14,8 @@ import { registerDownloadRoutes } from './routes-downloads.js';
 import { registerAuthRoutes } from './routes-auth.js';
 import { registerWantedRoutes } from './routes-wanted.js';
 import { startWanted } from './wanted.js';
+import { registerPlaybackRoutes, playbackOptions, reportPlaying } from './routes-playback.js';
+import { detect, ACCEL_LABELS } from './hwaccel.js';
 import { als, uid, currentUser, userFromRequest } from './auth.js';
 import { startMonitor } from './downloads.js';
 
@@ -316,6 +318,7 @@ route('GET', '/api/settings', () => {
     language: getSetting(db, 'metadata_language', 'en-GB'),
     region: getSetting(db, 'metadata_region', 'GB'),
     scanIntervalHours: getSetting(db, 'scan_interval_hours', 6),
+    transcodeAccel: playbackOptions(db).accel,
     version: VERSION,
   };
 }, 'member');
@@ -541,6 +544,7 @@ function progressItem(id) {
 
 route('POST', '/api/items/:id/progress', ({ params, body }) => {
   const item = progressItem(params.id);
+  reportPlaying(db, item, body);
   const position = Math.max(0, Number(body.position) || 0);
   const duration = Number(body.duration) || null;
   const prev = getState(item.id);
@@ -591,11 +595,15 @@ async function handleStream(req, res, fileId, kind, query) {
     if (audioIndex !== null && !probe.audio?.some((a) => a.index === audioIndex)) throw new HttpError(400, 'Unknown audio track');
     if (burnIndex !== null && !probe.subtitles?.some((s) => s.index === burnIndex)) throw new HttpError(400, 'Unknown subtitle track');
     return ffmpegStream(req, res, {
+      ...playbackOptions(db),
       filePath: f.path, probe, mode,
       start: Math.max(0, num('start') || 0),
       audioIndex, audioCopy: query.get('acopy') === '1',
       burnIndex: mode === 'transcode' ? burnIndex : null,
       maxHeight: Math.min(2160, Math.max(240, num('height') || 1080)),
+      bitrate: num('bitrate'),
+      playId: query.get('play') || null,
+      userId: uid(),
       log,
     });
   }
@@ -611,6 +619,7 @@ async function handleStream(req, res, fileId, kind, query) {
 registerDownloadRoutes({ route, db, ctx, HttpError });
 registerAuthRoutes({ route, db, HttpError });
 registerWantedRoutes({ route, db, ctx, HttpError });
+registerPlaybackRoutes({ route, db, ctx, HttpError });
 
 // ---------- server ----------
 
@@ -676,6 +685,9 @@ server.listen(PORT, HOST, () => {
   scheduleScans();
   startMonitor(ctx);
   startWanted(ctx);
+  detect({ vaapiDevice: getSetting(db, 'vaapi_device', null) }).then((d) => {
+    log(`Conversion: ${ACCEL_LABELS[d.best]} (${d.version}). NVIDIA: ${d.nvenc.ok ? 'working' : d.nvenc.error}. VA-API: ${d.vaapi.ok ? `working${d.vaapi.lowPower ? ', low-power' : ''}` : d.vaapi.error}`);
+  }).catch((e) => log(`Hardware detection failed: ${e.message}`));
   if (process.env.GAWP_SCAN_ON_START !== '0') requestScan(ctx);
 });
 

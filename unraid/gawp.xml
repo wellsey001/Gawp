@@ -8,7 +8,9 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/wellsey001/Gawp</Support>
   <Project>https://github.com/wellsey001/Gawp</Project>
-  <Overview>Gawp: a self-hosted media server with library management built in.</Overview>
+  <Overview>Gawp: a self-hosted media server with library management built in.&#xD;
+&#xD;
+Graphics card conversion: for Intel or AMD add --device=/dev/dri to Extra Parameters. For NVIDIA install the Nvidia-Driver plugin, add --runtime=nvidia, and set NVIDIA_VISIBLE_DEVICES and NVIDIA_DRIVER_CAPABILITIES=all. Then check Settings, Playback in Gawp.</Overview>
   <Category>MediaServer:Video</Category>
   <WebUI>http://[IP]:[PORT:8420]/</WebUI>
   <Icon>https://raw.githubusercontent.com/wellsey001/Gawp/main/web/icon-512.png</Icon>
@@ -18,5 +20,7 @@
   <Config Name="Media" Target="/media" Default="/mnt/user/media" Mode="rw" Description="Your films and TV. Gawp files new downloads in here, so it needs write access." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/media</Config>
   <Config Name="Downloads" Target="/downloads" Default="/mnt/user/downloads" Mode="rw" Description="Where qBittorrent / SABnzbd save finished downloads. For hardlinks (no extra space for seeding torrents) this must be on the same share as Media. See the README." Type="Path" Display="always" Required="false" Mask="false">/mnt/user/downloads</Config>
   <Config Name="TMDB API key" Target="TMDB_API_KEY" Default="" Mode="" Description="Optional. You can also paste it in Settings." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="NVIDIA_VISIBLE_DEVICES" Target="NVIDIA_VISIBLE_DEVICES" Default="" Mode="" Description="NVIDIA only: your GPU's UUID from the Nvidia-Driver plugin. Also add --runtime=nvidia to Extra Parameters." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="NVIDIA_DRIVER_CAPABILITIES" Target="NVIDIA_DRIVER_CAPABILITIES" Default="all" Mode="" Description="NVIDIA only" Type="Variable" Display="advanced" Required="false" Mask="false">all</Config>
   <Config Name="Timezone" Target="TZ" Default="Europe/London" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">Europe/London</Config>
 </Container>
