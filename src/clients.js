@@ -49,14 +49,15 @@ export class QBittorrent {
     this.cookies = set.map((c) => c.split(';')[0]).join('; ');
   }
 
-  async call(path, { method = 'GET', form, raw = false, retried = false } = {}) {
+  async call(path, { method = 'GET', form, multipart, raw = false, retried = false } = {}) {
     if (!this.cookies && !retried) await this.login();
     const res = await request(`${this.base}/api/v2${path}`, {
       method,
       headers: { cookie: this.cookies, referer: this.base, ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) },
-      body: form ? new URLSearchParams(form) : undefined,
+      body: form ? new URLSearchParams(form) : multipart || undefined,
+      timeout: multipart ? 60_000 : undefined,
     });
-    if (res.status === 403 && !retried) { this.cookies = ''; await this.login(); return this.call(path, { method, form, raw, retried: true }); }
+    if (res.status === 403 && !retried) { this.cookies = ''; await this.login(); return this.call(path, { method, form, multipart, raw, retried: true }); }
     if (!res.ok) throw new ClientError(`qBittorrent said ${res.status} for ${path}`, res.status);
     return raw ? res.text() : res.json();
   }
@@ -95,10 +96,20 @@ export class QBittorrent {
     });
   }
 
-  async add({ url, category }) {
+  /** Add a magnet/URL, or a .torrent file's bytes. */
+  async add({ url, file, category }) {
     await this.ensureCategory(category);
-    const text = await this.call('/torrents/add', { method: 'POST', form: { urls: url, category }, raw: true });
-    if (/fails/i.test(text)) throw new ClientError('qBittorrent refused that link');
+    let text;
+    if (file) {
+      const fd = new FormData();
+      fd.append('torrents', new Blob([file], { type: 'application/x-bittorrent' }), 'release.torrent');
+      if (category) fd.append('category', category);
+      text = await this.call('/torrents/add', { method: 'POST', multipart: fd, raw: true });
+    } else {
+      text = await this.call('/torrents/add', { method: 'POST', form: { urls: url, category }, raw: true });
+    }
+    if (/fails/i.test(text)) throw new ClientError('qBittorrent refused that torrent');
+    return null; // qBittorrent doesn't say; the caller knows the info-hash
   }
 
   async remove(id, deleteFiles = false) {
@@ -171,9 +182,10 @@ export class SABnzbd {
     return out;
   }
 
-  async add({ url, category }) {
-    const r = await this.call({ mode: 'addurl', name: url, cat: category || '*' });
+  async add({ url, category, name }) {
+    const r = await this.call({ mode: 'addurl', name: url, cat: category || '*', ...(name ? { nzbname: name } : {}) });
     if (r.status === false) throw new ClientError(r.error || 'SABnzbd refused that link');
+    return r.nzo_ids?.[0] || null;
   }
 
   async remove(id) {

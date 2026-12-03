@@ -5,6 +5,8 @@ import { requestScan } from './scanner.js';
 import { getSetting } from './db.js';
 
 export const clientHealth = new Map(); // id → { ok, error, version, checkedAt }
+/** Set by the wanted list: react to failed/imported downloads, and say which TMDB id a grab was for. */
+export const hooks = { onFailed: null, onImported: null, tmdbFor: null };
 const connectors = new Map();          // id → connector (keeps qBittorrent's login cookie)
 let timer = null;
 let running = false;
@@ -57,9 +59,12 @@ async function syncClient(ctx, client) {
         .run(client.id, it.id, it.name, it.category, kind, libraryId, it.status, it.progress, it.size, it.speed, it.eta, it.remotePath, local, it.error,
           it.torrent ? 1 : 0, it.finished ? 'pending' : it.status === 'failed' ? 'failed' : 'waiting', it.finished ? new Date().toISOString() : null);
       if (it.status === 'failed') db.prepare("UPDATE downloads SET import_message = ?, import_attempts = 3 WHERE client_id = ? AND remote_id = ?").run(`The download failed: ${it.error}`, client.id, it.id);
+      // Grabbed for the wanted list but already failed by the time we first saw it
+      if (it.status === 'failed') { const row = db.prepare('SELECT * FROM downloads WHERE client_id = ? AND remote_id = ?').get(client.id, it.id); if (row?.grab_id) hooks.onFailed?.(ctx, { ...row, error: it.error }); }
     } else {
       const becameFinished = it.finished && prev.import_status === 'waiting';
       const becameFailed = it.status === 'failed' && prev.import_status === 'waiting';
+      if (becameFailed && prev.grab_id) hooks.onFailed?.(ctx, { ...prev, error: it.error });
       db.prepare(`UPDATE downloads SET title = ?, category = ?, kind = COALESCE(kind, ?), library_id = COALESCE(library_id, ?), status = ?, progress = ?, size = ?, speed = ?, eta = ?,
                   remote_path = ?, local_path = ?, error = ?, import_status = ?, finished_at = COALESCE(finished_at, ?), updated_at = datetime('now') WHERE id = ?`)
         .run(it.name, it.category, kind, libraryId, it.status, it.progress, it.size, it.speed, it.eta, it.remotePath, local, it.error,
@@ -132,7 +137,10 @@ async function importDownload(ctx, id) {
   db.prepare("UPDATE downloads SET import_status = 'importing', import_attempts = import_attempts + 1 WHERE id = ?").run(id);
   if (!d.local_path) return set('failed', 'The download client didn’t say where the files are.');
 
-  const plan = await planImport(ctx, d.local_path, { libraryId: d.library_id, hintName: d.title, kind: d.kind });
+  // Grabbed from the wanted list? Then we know exactly what it is.
+  const tmdbId = hooks.tmdbFor?.(ctx, d) || null;
+  const plan = await planImport(ctx, d.local_path, { libraryId: d.library_id, hintName: d.title, kind: d.kind, tmdbId });
+  const done = (ok, msg) => hooks.onImported?.(ctx, d, ok, msg);
   if (plan.error) return set('failed', plan.error);
   if (plan.tmdbError) return set('failed', `Couldn't look it up on TMDB: ${plan.tmdbError}. Gawp will try again in 10 minutes.`);
   const unsure = plan.candidates.filter((c) => c.decision !== 'skip' && !c.matched);
@@ -142,13 +150,14 @@ async function importDownload(ctx, id) {
     if (tmdbOn || undecided.length) return set('review', unsure.length ? 'Couldn’t identify it for sure. Check it and import by hand.' : undecided[0].reason);
   }
   const toImport = plan.candidates.filter((c) => c.decision === 'import' || c.decision === 'upgrade');
-  if (!toImport.length) return set('skipped', plan.candidates[0]?.reason || 'Nothing to import');
+  if (!toImport.length) { done(false, plan.candidates[0]?.reason); return set('skipped', plan.candidates[0]?.reason || 'Nothing to import'); }
 
   const { results, libraries } = await runImport(ctx, plan.candidates, { action: chooseAction(client, !!d.is_torrent), downloadId: id });
   const ok = results.filter((r) => r.result === 'imported' || r.result === 'upgraded');
   const failed = results.filter((r) => r.result === 'failed');
   for (const lib of libraries) requestScan(ctx, lib);
-  if (!ok.length) return set('failed', failed[0]?.message || 'Nothing was imported');
+  if (!ok.length) { done(false, failed[0]?.message); return set('failed', failed[0]?.message || 'Nothing was imported'); }
+  done(true, `${ok.length} file${ok.length === 1 ? '' : 's'} imported`);
   set(failed.length ? 'partial' : 'imported', `${ok.length} file${ok.length === 1 ? '' : 's'} imported${failed.length ? `, ${failed.length} failed: ${failed[0].message}` : ''}`);
   log(`Imported "${d.title}" (${ok.length} files)`);
   if (client?.remove_after_import && !failed.length) {

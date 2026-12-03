@@ -6,13 +6,15 @@
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-async function api(path, opts = {}) {
+async function api(path, { method = 'GET', body } = {}) {
+  // x-gawp tells the server this came from Gawp's own pages (other sites can't send it).
   const res = await fetch(`/api${path}`, {
-    method: opts.method || 'GET',
-    headers: opts.body ? { 'content-type': 'application/json' } : {},
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
+    method,
+    headers: { 'x-gawp': '1', ...(body ? { 'content-type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !path.startsWith('/auth/')) window.dispatchEvent(new CustomEvent('gawp:signedout'));
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
 }
@@ -512,8 +514,8 @@ export async function openPlayer(root, itemId, params) {
     if (!force && Date.now() - state.lastReport < 10_000) return;
     state.lastReport = Date.now();
     const body = JSON.stringify({ position: t, duration: d });
-    if (force && navigator.sendBeacon) navigator.sendBeacon(`/api/items/${item.id}/progress`, new Blob([body], { type: 'application/json' }));
-    else fetch(`/api/items/${item.id}/progress`, { method: 'POST', headers: { 'content-type': 'application/json' }, body, keepalive: true }).catch(() => {});
+    // keepalive lets this finish even as the page closes
+    fetch(`/api/items/${item.id}/progress`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-gawp': '1' }, body, keepalive: true }).catch(() => {});
   }
 
   // ----- up next -----

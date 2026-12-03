@@ -11,6 +11,10 @@ import { IMAGE_BASE } from './tmdb.js';
 import { resolutionLabel } from './probe.js';
 import { directStream, ffmpegStream, findKeyframe, subtitleTracks, subtitleVtt, sessions } from './playback.js';
 import { registerDownloadRoutes } from './routes-downloads.js';
+import { registerAuthRoutes } from './routes-auth.js';
+import { registerWantedRoutes } from './routes-wanted.js';
+import { startWanted } from './wanted.js';
+import { als, uid, currentUser, userFromRequest } from './auth.js';
 import { startMonitor } from './downloads.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -88,7 +92,7 @@ function card(item) {
 function withState(cards) {
   const leaf = cards.filter((c) => c.type === 'movie' || c.type === 'episode').map((c) => c.id);
   if (leaf.length) {
-    const rows = db.prepare(`SELECT * FROM playstate WHERE item_id IN (${leaf.map(() => '?').join(',')})`).all(...leaf);
+    const rows = db.prepare(`SELECT * FROM playstate WHERE user_id = ? AND item_id IN (${leaf.map(() => '?').join(',')})`).all(uid(), ...leaf);
     const byId = new Map(rows.map((r) => [r.item_id, r]));
     for (const c of cards) {
       const r = byId.get(c.id);
@@ -100,7 +104,7 @@ function withState(cards) {
   for (const c of cards) {
     if (c.type !== 'series' && c.type !== 'season') continue;
     const col = c.type === 'series' ? 'series_id' : 'parent_id';
-    const r = db.prepare(`SELECT COUNT(*) AS total, SUM(COALESCE(p.played, 0)) AS played FROM items e LEFT JOIN playstate p ON p.item_id = e.id
+    const r = db.prepare(`SELECT COUNT(*) AS total, SUM(COALESCE(p.played, 0)) AS played FROM items e LEFT JOIN playstate p ON p.item_id = e.id AND p.user_id = ${uid()}
                           WHERE e.${col} = ? AND e.type = 'episode'`).get(c.id);
     c.unplayed = r.total - (r.played || 0);
     c.played = r.total > 0 && c.unplayed === 0;
@@ -108,7 +112,7 @@ function withState(cards) {
   return cards;
 }
 
-const getState = (id) => db.prepare('SELECT * FROM playstate WHERE item_id = ?').get(id);
+const getState = (id) => db.prepare('SELECT * FROM playstate WHERE user_id = ? AND item_id = ?').get(uid(), id);
 
 const EP_ORDER = 'ORDER BY (season_number = 0), season_number, episode_number, air_date';
 
@@ -123,10 +127,10 @@ function nextEpisode(ep) {
 
 /** What "Play" on a series should start: an episode in progress, else the one after the last watched, else the first. */
 function seriesNextUp(seriesId) {
-  const inProgress = db.prepare(`SELECT e.id FROM items e JOIN playstate p ON p.item_id = e.id
+  const inProgress = db.prepare(`SELECT e.id FROM items e JOIN playstate p ON p.item_id = e.id AND p.user_id = ${uid()}
                                  WHERE e.series_id = ? AND e.type = 'episode' AND p.position > 0 AND p.played = 0 ORDER BY p.last_played DESC LIMIT 1`).get(seriesId);
   if (inProgress) return inProgress.id;
-  const eps = db.prepare(`SELECT e.id, e.season_number, COALESCE(p.played, 0) AS played, p.last_played FROM items e LEFT JOIN playstate p ON p.item_id = e.id
+  const eps = db.prepare(`SELECT e.id, e.season_number, COALESCE(p.played, 0) AS played, p.last_played FROM items e LEFT JOIN playstate p ON p.item_id = e.id AND p.user_id = ${uid()}
                           WHERE e.series_id = ? AND e.type = 'episode' ${EP_ORDER.replace(/season_number|episode_number|air_date/g, (m) => 'e.' + m)}`).all(seriesId);
   const regular = eps.filter((e) => e.season_number !== 0);
   const list = regular.length ? regular : eps;
@@ -294,26 +298,27 @@ async function handleItemImage(req, res, id, kind) {
 // ---------- routes ----------
 
 const routes = [];
-const route = (method, pattern, handler) => {
+// access: 'public' (no sign-in), 'member' (anyone signed in) or 'admin' (the default, so nothing is left open by accident)
+const route = (method, pattern, handler, access = 'admin') => {
   const keys = [];
   const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '/?$');
-  routes.push({ method, re, keys, handler });
+  routes.push({ method, re, keys, handler, access });
 };
 
-route('GET', '/api/health', () => ({ ok: true, version: VERSION }));
+route('GET', '/api/health', () => ({ ok: true, version: VERSION }), 'public');
 
 route('GET', '/api/settings', () => {
   const key = getSetting(db, 'tmdb_api_key', process.env.TMDB_API_KEY || '');
   return {
     tmdbConfigured: !!key,
-    tmdbKeyHint: key ? `…${key.slice(-4)}` : null,
+    tmdbKeyHint: key && currentUser()?.role === 'admin' ? `…${key.slice(-4)}` : null,
     tmdbFromEnv: !getSetting(db, 'tmdb_api_key') && !!process.env.TMDB_API_KEY,
     language: getSetting(db, 'metadata_language', 'en-GB'),
     region: getSetting(db, 'metadata_region', 'GB'),
     scanIntervalHours: getSetting(db, 'scan_interval_hours', 6),
     version: VERSION,
   };
-});
+}, 'member');
 
 route('PUT', '/api/settings', async ({ body }) => {
   if (typeof body.tmdbApiKey === 'string') {
@@ -347,7 +352,7 @@ route('GET', '/api/browse', ({ query }) => {
   return { path: target, parent: target === BROWSE_ROOT ? null : path.dirname(target), dirs };
 });
 
-route('GET', '/api/libraries', () => db.prepare('SELECT * FROM libraries ORDER BY id').all().map(libraryOut));
+route('GET', '/api/libraries', () => db.prepare('SELECT * FROM libraries ORDER BY id').all().map(libraryOut), 'member');
 
 function validateLibrary(body) {
   const name = String(body.name || '').trim();
@@ -395,7 +400,7 @@ route('POST', '/api/libraries/:id/scan', ({ params, body }) => {
 
 route('POST', '/api/scan', ({ body }) => ({ ok: true, queued: requestScan(ctx, null, { refreshMetadata: !!body.refreshMetadata }) }));
 
-route('GET', '/api/scan/status', () => ({ ...scanState, errors: scanState.errors.slice(-50) }));
+route('GET', '/api/scan/status', () => ({ ...scanState, errors: currentUser()?.role === 'admin' ? scanState.errors.slice(-50) : [] }), 'member');
 
 const SORTS = {
   title: 'sort_title COLLATE NOCASE ASC',
@@ -413,8 +418,8 @@ route('GET', '/api/items', ({ query }) => {
   if (query.get('genre')) { where.push("EXISTS (SELECT 1 FROM json_each(items.genres) WHERE value = ?)"); args.push(query.get('genre')); }
   if (query.get('unmatched') === '1') where.push("match_status = 'unmatched'");
   if (query.get('unplayed') === '1') where.push(`(CASE WHEN type = 'series'
-      THEN EXISTS (SELECT 1 FROM items e LEFT JOIN playstate p ON p.item_id = e.id WHERE e.series_id = items.id AND e.type = 'episode' AND COALESCE(p.played, 0) = 0)
-      ELSE NOT EXISTS (SELECT 1 FROM playstate p WHERE p.item_id = items.id AND p.played = 1) END)`);
+      THEN EXISTS (SELECT 1 FROM items e LEFT JOIN playstate p ON p.item_id = e.id AND p.user_id = ${uid()} WHERE e.series_id = items.id AND e.type = 'episode' AND COALESCE(p.played, 0) = 0)
+      ELSE NOT EXISTS (SELECT 1 FROM playstate p WHERE p.user_id = ${uid()} AND p.item_id = items.id AND p.played = 1) END)`);
   const sort = SORTS[query.get('sort')] || SORTS.title;
   const limit = Math.min(500, Number(query.get('limit')) || 200);
   const offset = Number(query.get('offset')) || 0;
@@ -423,14 +428,14 @@ route('GET', '/api/items', ({ query }) => {
   const total = db.prepare(`SELECT COUNT(*) AS n FROM items WHERE ${where.join(' AND ')}`).get(...args).n;
   const items = withState(db.prepare(`${sql} ORDER BY ${sort} LIMIT ? OFFSET ?`).all(...args, limit, offset).map(card));
   return { total, items };
-});
+}, 'member');
 
 route('GET', '/api/genres', ({ query }) => {
   const lib = query.get('library');
   return db.prepare(`SELECT value AS genre, COUNT(*) AS count FROM items, json_each(items.genres)
                      WHERE items.type IN ('movie','series') ${lib ? 'AND items.library_id = ?' : ''} GROUP BY value ORDER BY value`)
     .all(...(lib ? [Number(lib)] : []));
-});
+}, 'member');
 
 route('GET', '/api/home', () => {
   const libs = db.prepare('SELECT * FROM libraries ORDER BY id').all();
@@ -445,10 +450,10 @@ route('GET', '/api/home', () => {
     return c;
   };
   const resume = db.prepare(`SELECT i.* FROM playstate p JOIN items i ON i.id = p.item_id
-                             WHERE p.position > 0 AND p.played = 0 ORDER BY p.last_played DESC LIMIT 20`).all();
+                             WHERE p.user_id = ${uid()} AND p.position > 0 AND p.played = 0 ORDER BY p.last_played DESC LIMIT 20`).all();
   if (resume.length) rows.push({ title: 'Carry on watching', wide: true, play: true, items: withState(resume.map(withSeries)) });
   const recentSeries = db.prepare(`SELECT e.series_id, MAX(p.last_played) AS t FROM playstate p JOIN items e ON e.id = p.item_id
-                                   WHERE e.type = 'episode' GROUP BY e.series_id ORDER BY t DESC LIMIT 20`).all();
+                                   WHERE p.user_id = ${uid()} AND e.type = 'episode' GROUP BY e.series_id ORDER BY t DESC LIMIT 20`).all();
   const resumeIds = new Set(resume.map((r) => r.id));
   const nextUp = [];
   for (const r of recentSeries) {
@@ -474,9 +479,9 @@ route('GET', '/api/home', () => {
   const featured = db.prepare(`SELECT * FROM items WHERE type IN ('movie','series') AND backdrop IS NOT NULL AND overview IS NOT NULL
                                ORDER BY added_at DESC LIMIT 8`).all().map((i) => ({ ...card(i), overview: i.overview, logo: imageUrl(i, 'logo'), genres: parseJson(i.genres, []) }));
   return { featured, rows };
-});
+}, 'member');
 
-route('GET', '/api/items/:id', ({ params }) => itemDetail(getItem(params.id)));
+route('GET', '/api/items/:id', ({ params }) => itemDetail(getItem(params.id)), 'member');
 
 route('GET', '/api/items/:id/identify', async ({ params, query }) => {
   const item = getItem(params.id);
@@ -519,12 +524,12 @@ route('GET', '/api/files/:id/seek', async ({ params, query }) => {
   const f = getFile(params.id);
   const t = Math.max(0, Number(query.get('t')) || 0);
   return { start: await findKeyframe(f.path, t) };
-});
+}, 'member');
 
 route('GET', '/api/files/:id/subtitles', ({ params }) => {
   const f = getFile(params.id);
   return subtitleTracks(f, parseJson(f.probe, {}));
-});
+}, 'member');
 
 route('GET', '/api/sessions', () => [...sessions.values()].map(({ proc, ...s }) => s));
 
@@ -551,12 +556,12 @@ route('POST', '/api/items/:id/progress', ({ params, body }) => {
   } else if (position < 20) {
     pos = 0; // not worth resuming
   }
-  db.prepare(`INSERT INTO playstate (item_id, position, duration, played, play_count, last_played) VALUES (?, ?, ?, ?, ?, datetime('now'))
-              ON CONFLICT(item_id) DO UPDATE SET position = excluded.position, duration = COALESCE(excluded.duration, duration),
+  db.prepare(`INSERT INTO playstate (user_id, item_id, position, duration, played, play_count, last_played) VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+              ON CONFLICT(user_id, item_id) DO UPDATE SET position = excluded.position, duration = COALESCE(excluded.duration, duration),
               played = excluded.played, play_count = excluded.play_count, last_played = excluded.last_played`)
-    .run(item.id, pos, duration, played, playCount);
+    .run(uid(), item.id, pos, duration, played, playCount);
   return { position: pos, played: !!played };
-});
+}, 'member');
 
 route('POST', '/api/items/:id/played', ({ params, body }) => {
   const item = getItem(params.id);
@@ -565,13 +570,13 @@ route('POST', '/api/items/:id/played', ({ params, body }) => {
   if (item.type === 'series') ids = db.prepare("SELECT id FROM items WHERE series_id = ? AND type = 'episode'").all(item.id).map((r) => r.id);
   if (item.type === 'season') ids = db.prepare("SELECT id FROM items WHERE parent_id = ? AND type = 'episode'").all(item.id).map((r) => r.id);
   const stmt = played
-    ? db.prepare(`INSERT INTO playstate (item_id, position, played, play_count, last_played) VALUES (?, 0, 1, 1, datetime('now'))
-                  ON CONFLICT(item_id) DO UPDATE SET position = 0, played = 1, play_count = MAX(play_count, 1), last_played = datetime('now')`)
-    : db.prepare('UPDATE playstate SET played = 0, position = 0 WHERE item_id = ?');
+    ? db.prepare(`INSERT INTO playstate (user_id, item_id, position, played, play_count, last_played) VALUES (${uid()}, ?, 0, 1, 1, datetime('now'))
+                  ON CONFLICT(user_id, item_id) DO UPDATE SET position = 0, played = 1, play_count = MAX(play_count, 1), last_played = datetime('now')`)
+    : db.prepare(`UPDATE playstate SET played = 0, position = 0 WHERE user_id = ${uid()} AND item_id = ?`);
   db.exec('BEGIN');
   try { for (const id of ids) stmt.run(id); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
   return itemDetail(getItem(params.id));
-});
+}, 'member');
 
 async function handleStream(req, res, fileId, kind, query) {
   const f = getFile(fileId);
@@ -604,14 +609,20 @@ async function handleStream(req, res, fileId, kind, query) {
 }
 
 registerDownloadRoutes({ route, db, ctx, HttpError });
+registerAuthRoutes({ route, db, HttpError });
+registerWantedRoutes({ route, db, ctx, HttpError });
 
 // ---------- server ----------
 
 async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const pathname = decodeURIComponent(url.pathname);
+  const user = currentUser();
+  const needUser = () => { if (!user) throw new HttpError(401, 'Sign in first'); };
 
   let m;
+  // Pictures and video need a signed-in user too (the browser sends the session cookie with them).
+  if (/^\/(images|media)\//.test(pathname)) needUser();
   if ((m = pathname.match(/^\/images\/(\d+)\/(\w+)$/))) return handleItemImage(req, res, m[1], m[2]);
   if ((m = pathname.match(/^\/images\/tmdb\/(\w+)(\/[^/]+)$/))) return serveFile(req, res, await cachedTmdbImage(m[1], m[2]));
   if ((m = pathname.match(/^\/media\/(\d+)\/(direct|stream|subs\/[ix]\d+\.vtt)$/))) return handleStream(req, res, m[1], m[2], url.searchParams);
@@ -621,9 +632,15 @@ async function handle(req, res) {
       if (r.method !== req.method) continue;
       const mm = pathname.match(r.re);
       if (!mm) continue;
+      if (r.access !== 'public') {
+        needUser();
+        if (r.access === 'admin' && user.role !== 'admin') throw new HttpError(403, 'Only an admin can do that');
+      }
+      // Changes must come from Gawp's own pages: other sites can't add this header without permission.
+      if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers['x-gawp'] !== '1') throw new HttpError(403, 'Missing x-gawp header');
       const params = Object.fromEntries(r.keys.map((k, i) => [k, mm[i + 1]]));
       const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req) : {};
-      const out = await r.handler({ req, params, query: url.searchParams, body });
+      const out = await r.handler({ req, res, params, query: url.searchParams, body });
       return send(res, 200, out, { 'cache-control': 'no-store' });
     }
     throw new HttpError(404, 'Unknown endpoint');
@@ -637,7 +654,9 @@ async function handle(req, res) {
 }
 
 const server = http.createServer((req, res) => {
-  handle(req, res).catch((err) => {
+  let user = null;
+  try { user = userFromRequest(db, req); } catch (err) { log(`Session lookup failed: ${err.message}`); }
+  als.run({ user }, () => handle(req, res)).catch((err) => {
     const status = err.status || 500;
     if (status >= 500) log(`${req.method} ${req.url} → ${err.stack || err}`);
     if (!res.headersSent) send(res, status, { error: err.message || 'Server error' });
@@ -656,6 +675,7 @@ server.listen(PORT, HOST, () => {
   log(`Gawp ${VERSION} listening on http://${HOST}:${PORT} (data: ${DATA_DIR})`);
   scheduleScans();
   startMonitor(ctx);
+  startWanted(ctx);
   if (process.env.GAWP_SCAN_ON_START !== '0') requestScan(ctx);
 });
 

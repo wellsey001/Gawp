@@ -3,6 +3,24 @@
 //   node test/mock-clients.js   → qBittorrent on :18080 (admin / adminadmin), SABnzbd on :18081 (key: testkey)
 // Seed items with MOCK_SEED='[{"client":"qbit","name":"...","category":"gawp-films","progress":1}]'
 import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { torrentHash, magnetHash } from '../src/indexers.js';
+
+// When a torrent finishes, write real files under MOCK_DL_DIR/complete/<name>, copied from MOCK_VIDEO.
+const DL_DIR = process.env.MOCK_DL_DIR || null;
+const VIDEO = process.env.MOCK_VIDEO || null;
+function materialise(name) {
+  if (!DL_DIR || !VIDEO) return;
+  const dir = path.join(DL_DIR, 'complete', name);
+  if (fs.existsSync(dir)) return;
+  fs.mkdirSync(dir, { recursive: true });
+  const pack = name.match(/^(.*?\.S(\d{2}))\.(?!E)/);
+  if (pack) for (let e = 1; e <= 7; e++) fs.copyFileSync(VIDEO, path.join(dir, `${pack[1]}E${String(e).padStart(2, '0')}${name.slice(pack[1].length)}.mkv`));
+  else fs.copyFileSync(VIDEO, path.join(dir, `${name}.mkv`));
+}
+const FAIL = new RegExp(process.env.MOCK_FAIL || '^$'); // names matching this go to "error"
+
 
 const QBIT_PORT = Number(process.env.MOCK_QBIT_PORT || 18080);
 const SAB_PORT = Number(process.env.MOCK_SAB_PORT || 18081);
@@ -23,7 +41,25 @@ for (const s of seed) {
   }
 }
 
-const body = (req) => new Promise((r) => { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => r(new URLSearchParams(b))); });
+const raw = (req) => new Promise((r) => { const parts = []; req.on('data', (c) => parts.push(c)); req.on('end', () => r(Buffer.concat(parts))); });
+const body = async (req) => new URLSearchParams((await raw(req)).toString());
+/** Pull fields out of a multipart/form-data body (enough for qBittorrent's add call). */
+function multipart(buf, type) {
+  const boundary = Buffer.from(`--${type.match(/boundary=(.+)$/)[1]}`);
+  const out = {};
+  let i = buf.indexOf(boundary);
+  while (i !== -1) {
+    const next = buf.indexOf(boundary, i + boundary.length);
+    if (next === -1) break;
+    const part = buf.subarray(i + boundary.length + 2, next - 2);
+    const sep = part.indexOf('\r\n\r\n');
+    const head = part.subarray(0, sep).toString();
+    const name = head.match(/name="([^"]+)"/)?.[1];
+    if (name) out[name] = part.subarray(sep + 4);
+    i = next;
+  }
+  return out;
+}
 
 http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
@@ -44,7 +80,12 @@ http.createServer(async (req, res) => {
   if (p === '/api/v2/torrents/info') {
     return send(200, [...torrents.values()].map((t) => {
       // Downloading torrents creep forward each time they're polled.
-      if (t.progress < 1 && t.state === 'downloading') t.progress = Math.min(0.95, t.progress + 0.05);
+      if (t.progress < 1 && t.state === 'downloading') {
+        t.progress = t.added ? Math.min(1, t.progress + 0.34) : Math.min(0.95, t.progress + 0.05);
+        if (t.progress >= 1) {
+          if (FAIL.test(t.name)) { t.state = 'error'; t.progress = 0.5; } else { t.state = 'stalledUP'; materialise(t.name); }
+        }
+      }
       return {
         hash: t.hash, name: t.name, category: t.category, progress: t.progress, size: t.size, dlspeed: t.progress < 1 ? 4_200_000 : 0,
         eta: t.progress < 1 ? 600 : 8640000, state: t.state, save_path: '/downloads/complete/', content_path: `/downloads/complete/${t.name}`,
@@ -53,11 +94,21 @@ http.createServer(async (req, res) => {
     }));
   }
   if (p === '/api/v2/torrents/add') {
-    const f = await body(req);
-    const magnet = f.get('urls') || '';
-    const name = new URLSearchParams(magnet.split('?')[1] || '').get('dn') || 'Unnamed';
-    const h = hash();
-    torrents.set(h, { hash: h, name, category: f.get('category'), progress: 0, size: 2_000_000_000, state: 'downloading' });
+    let name; let h; let category;
+    if (/multipart/.test(req.headers['content-type'] || '')) {
+      const f = multipart(await raw(req), req.headers['content-type']);
+      const file = f.torrents;
+      h = torrentHash(file);
+      name = file.toString('latin1').match(/4:name(\d+):/) ? (() => { const m = file.toString('latin1').match(/4:name(\d+):/); const at = file.toString('latin1').indexOf(m[0]) + m[0].length; return file.subarray(at, at + Number(m[1])).toString(); })() : 'Unnamed';
+      category = f.category?.toString();
+    } else {
+      const f = await body(req);
+      const magnet = f.get('urls') || '';
+      name = new URLSearchParams(magnet.split('?')[1] || '').get('dn') || 'Unnamed';
+      h = magnetHash(magnet) || hash();
+      category = f.get('category');
+    }
+    torrents.set(h, { hash: h, name, category, progress: 0, size: 2_000_000_000, state: 'downloading', added: true });
     return send(200, 'Ok.');
   }
   if (p === '/api/v2/torrents/delete') {

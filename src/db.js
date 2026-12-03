@@ -159,6 +159,138 @@ const MIGRATIONS = [
   );
   CREATE INDEX import_history_recent ON import_history(created_at);
   `,
+  // 4 — accounts; watch progress becomes per person (existing progress goes to the first admin, id 1)
+  `
+  CREATE TABLE users (
+    id            INTEGER PRIMARY KEY,
+    username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT NOT NULL,
+    role          TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    last_login    TEXT
+  );
+  CREATE TABLE auth_sessions (
+    id          INTEGER PRIMARY KEY,
+    token_hash  TEXT NOT NULL UNIQUE,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    last_seen   TEXT,
+    expires_at  TEXT NOT NULL,
+    user_agent  TEXT,
+    ip          TEXT
+  );
+  CREATE TABLE playstate_new (
+    user_id     INTEGER NOT NULL,
+    item_id     INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    position    REAL NOT NULL DEFAULT 0,
+    duration    REAL,
+    played      INTEGER NOT NULL DEFAULT 0,
+    play_count  INTEGER NOT NULL DEFAULT 0,
+    last_played TEXT,
+    PRIMARY KEY (user_id, item_id)
+  );
+  INSERT INTO playstate_new (user_id, item_id, position, duration, played, play_count, last_played)
+    SELECT 1, item_id, position, duration, played, play_count, last_played FROM playstate;
+  DROP TABLE playstate;
+  ALTER TABLE playstate_new RENAME TO playstate;
+  CREATE INDEX playstate_recent ON playstate(user_id, last_played);
+  `,
+  // 5 — indexers, quality profiles, the wanted list, and what was grabbed for it
+  `
+  CREATE TABLE indexers (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL,
+    type        TEXT NOT NULL CHECK (type IN ('torznab', 'newznab')),
+    url         TEXT NOT NULL,
+    api_key     TEXT,
+    movie_cats  TEXT NOT NULL DEFAULT '2000',
+    tv_cats     TEXT NOT NULL DEFAULT '5000',
+    priority    INTEGER NOT NULL DEFAULT 25,
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    caps        TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE quality_profiles (
+    id               INTEGER PRIMARY KEY,
+    name             TEXT NOT NULL,
+    qualities        TEXT NOT NULL,          -- JSON list of allowed quality keys
+    cutoff           TEXT NOT NULL,          -- stop upgrading once we have this
+    upgrades         INTEGER NOT NULL DEFAULT 1,
+    must_contain     TEXT NOT NULL DEFAULT '',
+    must_not_contain TEXT NOT NULL DEFAULT '',
+    preferred        TEXT NOT NULL DEFAULT '', -- "word = score" per line
+    min_seeders      INTEGER NOT NULL DEFAULT 1,
+    max_movie_gb     REAL,
+    max_episode_gb   REAL
+  );
+  INSERT INTO quality_profiles (name, qualities, cutoff, must_not_contain) VALUES
+    ('HD (1080p)', '["Bluray-1080p","WEBDL-1080p","WEBRip-1080p","HDTV-1080p","Bluray-720p","WEBDL-720p","WEBRip-720p","HDTV-720p"]', 'WEBDL-1080p', ''),
+    ('Any', '["Remux-2160p","Bluray-2160p","WEBDL-2160p","WEBRip-2160p","Remux-1080p","Bluray-1080p","WEBDL-1080p","WEBRip-1080p","HDTV-1080p","Bluray-720p","WEBDL-720p","WEBRip-720p","HDTV-720p","DVD","SDTV"]', 'WEBDL-1080p', ''),
+    ('4K', '["Remux-2160p","Bluray-2160p","WEBDL-2160p","WEBRip-2160p"]', 'WEBDL-2160p', ''),
+    ('Small 720p', '["WEBDL-720p","WEBRip-720p","HDTV-720p","Bluray-720p"]', 'WEBDL-720p', '');
+
+  CREATE TABLE wanted (
+    id            INTEGER PRIMARY KEY,
+    kind          TEXT NOT NULL CHECK (kind IN ('movie', 'series')),
+    tmdb_id       INTEGER NOT NULL,
+    imdb_id       TEXT,
+    tvdb_id       INTEGER,
+    title         TEXT NOT NULL,
+    original_title TEXT,
+    year          INTEGER,
+    overview      TEXT,
+    poster        TEXT,
+    backdrop      TEXT,
+    library_id    INTEGER REFERENCES libraries(id) ON DELETE SET NULL,
+    profile_id    INTEGER REFERENCES quality_profiles(id) ON DELETE SET NULL,
+    monitor       TEXT NOT NULL DEFAULT 'all',  -- films: all | none; shows: all | future | latest | first | none
+    release_date  TEXT,                         -- films: when it's out at home (digital/physical)
+    series_status TEXT,
+    added_by      INTEGER,
+    added_at      TEXT NOT NULL DEFAULT (datetime('now')),
+    refreshed_at  TEXT,
+    searched_at   TEXT,
+    UNIQUE (kind, tmdb_id)
+  );
+  CREATE TABLE wanted_episodes (
+    id          INTEGER PRIMARY KEY,
+    wanted_id   INTEGER NOT NULL REFERENCES wanted(id) ON DELETE CASCADE,
+    season      INTEGER NOT NULL,
+    episode     INTEGER NOT NULL,
+    title       TEXT,
+    air_date    TEXT,
+    monitored   INTEGER NOT NULL DEFAULT 1,
+    searched_at TEXT,
+    UNIQUE (wanted_id, season, episode)
+  );
+  CREATE TABLE grabs (
+    id            INTEGER PRIMARY KEY,
+    wanted_id     INTEGER REFERENCES wanted(id) ON DELETE CASCADE,
+    episode_keys  TEXT,          -- JSON [[season, episode], …] for TV
+    indexer_id    INTEGER REFERENCES indexers(id) ON DELETE SET NULL,
+    release_title TEXT NOT NULL,
+    guid          TEXT,
+    protocol      TEXT NOT NULL,  -- torrent | usenet
+    quality       TEXT,
+    size          INTEGER,
+    client_id     INTEGER,
+    remote_id     TEXT,
+    status        TEXT NOT NULL DEFAULT 'grabbed', -- grabbed | imported | failed
+    message       TEXT,
+    grabbed_by    INTEGER,
+    grabbed_at    TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX grabs_remote ON grabs(client_id, remote_id);
+  CREATE TABLE blocklist (
+    id            INTEGER PRIMARY KEY,
+    wanted_id     INTEGER REFERENCES wanted(id) ON DELETE CASCADE,
+    release_title TEXT NOT NULL,
+    guid          TEXT,
+    reason        TEXT,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  ALTER TABLE downloads ADD COLUMN grab_id INTEGER REFERENCES grabs(id) ON DELETE SET NULL;
+  `,
 ];
 
 export function openDatabase(dataDir) {

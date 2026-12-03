@@ -4,15 +4,15 @@
 
 A self-hosted media server with library management built in, so there's no separate Sonarr/Radarr/Jellyseerr stack to run. Named for what you do at the telly.
 
-**Status: chunk 3 of 6.** Gawp scans your folders, fetches posters and details from TMDB, plays everything in the browser, and picks up finished downloads from qBittorrent and SABnzbd, renaming and filing them for you.
+**Status: chunk 4 of 6.** Gawp scans your folders, fetches posters and details from TMDB, and plays everything in the browser. It also finds and downloads the films and shows you ask for, then renames and files them. Everyone in the house gets their own account and watch progress.
 
 | Chunk | What it adds | Status |
 |---|---|---|
 | 1 | Library scanner, filename parser, TMDB metadata, database, browsing UI | ✅ Done |
 | 2 | Playback in the browser: direct play, repackaging, conversion, subtitles, resume | ✅ Done |
 | 3 | qBittorrent and SABnzbd, automatic import and renaming, manual import, upgrades | ✅ Done |
-| 4 | Indexer search, wanted lists, quality profiles | Next |
-| 5 | Hardware-accelerated conversion (Intel QSV, NVIDIA), HDR tone-mapping, quality picker | |
+| 4 | Accounts, indexers, wanted list, quality profiles, automatic search and upgrades | ✅ Done |
+| 5 | Hardware-accelerated conversion (Intel QSV, NVIDIA), HDR tone-mapping, quality picker | Next |
 | 6 | Jellyfin API compatibility, so Findroid, Swiftfin and Infuse work | |
 
 ## Running it on Unraid
@@ -61,6 +61,39 @@ GAWP_TMDB_API=http://localhost:9999/3 GAWP_TMDB_IMAGES=http://localhost:9999/t/p
 | `GAWP_MAX_TRANSCODES` | `3` | How many videos can be converted at once |
 | `GAWP_DOWNLOAD_POLL` | `15` | Seconds between checks on the download clients |
 | `GAWP_X264_PRESET` | `veryfast` | x264 speed/quality trade-off when converting (`ultrafast` for weak CPUs) |
+
+## Accounts
+
+The first person to open Gawp creates the admin account. Add everyone else under **Settings → People**.
+
+- **Members** can watch, and request films and shows (you can turn requests off).
+- **Admins** can also change settings, libraries, downloads and other people.
+
+Everyone has their own watch progress, "Carry on watching" and watched ticks. Progress from before accounts existed belongs to the first admin.
+
+Locked out? In the Unraid console for the container:
+
+```sh
+node src/cli.js reset-password <username>
+```
+
+## Finding things to watch
+
+1. Add your indexers under **Settings → Indexers**. The easy way is [Prowlarr](https://prowlarr.com): add your sites there, then paste each one's Torznab (torrents) or Newznab (Usenet) feed address into Gawp. Jackett works too.
+2. Pick a quality profile under **Settings → Quality**, or make your own. It covers which qualities to grab, when it's "good enough" to stop upgrading, words to avoid or prefer, minimum seeders and size limits.
+3. Go to **Wanted → Add something**, search for a film or show, and add it. For shows, choose every episode, new episodes only, or just the latest or first season.
+
+From then on Gawp:
+
+- Searches straight away if it's out. Films count as out once they're released to watch at home.
+- Checks your indexers every 30 minutes for new releases of anything you want.
+- Every 6 hours, searches again for a few things that are still missing.
+- Picks the best release your profile allows, sends it to qBittorrent or SABnzbd, and imports it when it finishes. Because it knows exactly what it grabbed, these never need checking by hand.
+- Grabs whole-season packs when most of a season is missing.
+- Upgrades to better quality until the profile's "good enough" point.
+- If a download fails, blocklists that release and tries the next best.
+
+**Pick a release** on any film or episode shows every result, best first, with the reason any were turned down.
 
 ## Downloads and importing
 
@@ -148,8 +181,9 @@ test/          parser tests and a fake TMDB server
 
 ## Known gaps
 
-- **No sign-in yet.** Keep the port on your LAN. Don't forward it to the internet until user accounts land. This matters more now that Gawp can control your download clients and write to your media folders.
-- Download client passwords and API keys are stored unencrypted in the database in `/config`.
+- If you open Gawp up to the internet, put it behind HTTPS (a reverse proxy like Nginx Proxy Manager or SWAG). Sign-in cookies are marked secure when Gawp sees it's on HTTPS.
+- Download client passwords and indexer API keys are stored unencrypted in the database in `/config`.
+- No Prowlarr sync yet. Each indexer is added by hand.
 - RAR'd releases need unpacking first. SABnzbd does this itself; for torrents use something like Unpackerr.
 - Only qBittorrent and SABnzbd so far. Transmission, Deluge and NZBGet could follow.
 - Converting uses the CPU only for now. A 4K HEVC file will struggle on a weak CPU. Hardware conversion comes in chunk 5.

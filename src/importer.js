@@ -198,7 +198,7 @@ export async function planImport(ctx, source, opts = {}) {
   let tmdbError = null;
   for (const [i, video] of found.videos.entries()) {
     const size = (await fsp.stat(video)).size;
-    const cand = { id: i, hint, source: video, name: path.relative(found.root || path.dirname(video), video) || path.basename(video), size, kind, libraryId: target?.id || null };
+    const cand = { id: i, hint, tmdbId: opts.tmdbId || undefined, source: video, name: path.relative(found.root || path.dirname(video), video) || path.basename(video), size, kind, libraryId: target?.id || null };
     try {
       if (kind === 'movie') await planMovie(ctx, tmdb, naming, cand, { hint, target, multi: found.videos.length });
       else await planEpisode(ctx, tmdb, naming, cand, { hint, target });

@@ -1,6 +1,8 @@
 // Gawp web UI — plain modules, hash routing, no build step.
 import { openPlayer, clock } from './player.js';
 import { setup as setupDownloads, downloadsPage, importPage, stopDownloads, clientsPanel, namingPanel } from './downloads.js';
+import { setup as setupAccount, authScreen, accountPanel, usersPanel, signOut } from './account.js';
+import { setup as setupWanted, discoverPage, wantedPage, wantedItemPage, indexersPanel, profilesPanel, requestsPanel } from './wanted.js';
 const app = document.getElementById('app');
 const nav = document.getElementById('nav');
 const dialog = document.getElementById('dialog');
@@ -9,12 +11,14 @@ const dialog = document.getElementById('dialog');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 async function api(path, { method = 'GET', body } = {}) {
+  // x-gawp tells the server this came from Gawp's own pages (other sites can't send it).
   const res = await fetch(`/api${path}`, {
     method,
-    headers: body ? { 'content-type': 'application/json' } : {},
+    headers: { 'x-gawp': '1', ...(body ? { 'content-type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !path.startsWith('/auth/')) window.dispatchEvent(new CustomEvent('gawp:signedout'));
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
 }
@@ -46,6 +50,8 @@ const ICONS = {
   download: '<path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14"/>',
   play: '<path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z" fill="currentColor" stroke="none"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  wanted: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M11 8v6M8 11h6"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>',
   restart: '<path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4.5h4.5"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
 };
@@ -93,6 +99,7 @@ function facts(item, { rating = true } = {}) {
 // ---------- state ----------
 let libraries = [];
 let settings = null;
+let me = null; // the signed-in user
 
 async function loadLibraries() {
   libraries = await api('/libraries');
@@ -102,11 +109,16 @@ async function loadLibraries() {
 function renderNav() {
   const route = location.hash.slice(1) || '/';
   const current = (href) => (route === href || (href !== '/' && route.startsWith(href + '?')) ? ' aria-current="page"' : '');
+  const admin = me?.role === 'admin';
   nav.innerHTML = `<li><a href="#/"${current('/')}>${icon('home')}<span>Home</span></a></li>`
     + libraries.map((l) => `<li><a href="#/library/${l.id}"${current(`/library/${l.id}`)}>${icon(l.type)}<span>${esc(l.name)}</span>
         <span class="count">${l.type === 'movies' ? l.counts.movies : l.counts.series}</span></a></li>`).join('')
-    + (dlSummary.clients || dlSummary.active || dlSummary.attention ? `<li><a href="#/downloads"${route.startsWith('/downloads') || route.startsWith('/import') ? ' aria-current="page"' : ''}>${icon('download')}<span>Downloads</span>
+    + `<li><a href="#/wanted"${route.startsWith('/wanted') || route.startsWith('/discover') ? ' aria-current="page"' : ''}>${icon('wanted')}<span>Wanted</span></a></li>`
+    + (admin && (dlSummary.clients || dlSummary.active || dlSummary.attention) ? `<li><a href="#/downloads"${route.startsWith('/downloads') || route.startsWith('/import') ? ' aria-current="page"' : ''}>${icon('download')}<span>Downloads</span>
         ${dlSummary.attention ? `<span class="count alert" title="Needs you">${dlSummary.attention}</span>` : dlSummary.active ? `<span class="count">${dlSummary.active}</span>` : ''}</a></li>` : '');
+  document.querySelector('.nav-settings span').textContent = admin ? 'Settings' : 'Account';
+  document.getElementById('me').innerHTML = me ? `<span class="me-name">${icon('user')}${esc(me.username)}</span><button class="me-out" id="sign-out">Sign out</button>` : '';
+  document.getElementById('sign-out')?.addEventListener('click', signOut);
   document.querySelector('.nav-settings').toggleAttribute('aria-current', route.startsWith('/settings'));
   if (route.startsWith('/settings')) document.querySelector('.nav-settings').setAttribute('aria-current', 'page');
 }
@@ -116,6 +128,7 @@ let dlSummary = { active: 0, attention: 0, clients: 0 };
 let dlTimer;
 async function pollDownloads() {
   clearTimeout(dlTimer);
+  if (me?.role !== 'admin') return;
   try {
     const next = await api('/downloads/summary');
     const changed = JSON.stringify(next) !== JSON.stringify(dlSummary);
@@ -160,7 +173,7 @@ async function homePage() {
       <div class="bars" aria-hidden="true"></div>
       <h1>Nothing on yet</h1>
       <p>Point Gawp at the folders where your films and TV live. It'll find everything, match it up and fetch the artwork.</p>
-      <a class="btn primary" href="#/settings">Add a library</a>
+      ${me.role === 'admin' ? '<a class="btn primary" href="#/settings">Add a library</a>' : '<p class="muted">Ask an admin to add one.</p>'}
     </div></div>`;
     return;
   }
@@ -170,7 +183,7 @@ async function homePage() {
   if (f.length) {
     hero = `<section class="hero" id="hero" aria-roledescription="carousel"></section>`;
   }
-  const keyBanner = settings && !settings.tmdbConfigured
+  const keyBanner = me.role === 'admin' && settings && !settings.tmdbConfigured
     ? `<div class="panel" style="margin:0 0 10px"><h2>Add a TMDB key to get artwork</h2><p>Your files are in, but without a key from The Movie Database there are no posters or descriptions. It's free and takes a minute.</p><a class="btn primary" href="#/settings">Add key</a></div>` : '';
   app.innerHTML = `${hero}<div class="page" style="padding-top:${f.length ? 8 : 28}px">${keyBanner}
     ${home.rows.map((row) => `<section class="shelf">
@@ -236,7 +249,7 @@ async function libraryPage(id, params) {
       ${genres.length ? `<select class="input" id="genre" style="width:auto" aria-label="Genre"><option value="">All genres</option>${genres.map((g) => `<option ${g.genre === genre ? 'selected' : ''}>${esc(g.genre)}</option>`).join('')}</select>` : ''}
       <button class="btn ghost small" id="unplayed" aria-pressed="${unplayed}">${unplayed ? 'Showing unwatched' : 'Unwatched only'}</button>
       <span class="spacer"></span>
-      ${lib.counts.unmatched ? `<button class="btn ghost small" id="unmatched" aria-pressed="${unmatched}">${unmatched ? 'Show everything' : `${lib.counts.unmatched} need matching`}</button>` : ''}
+      ${lib.counts.unmatched && me.role === 'admin' ? `<button class="btn ghost small" id="unmatched" aria-pressed="${unmatched}">${unmatched ? 'Show everything' : `${lib.counts.unmatched} need matching`}</button>` : ''}
       <span class="muted small">${total} ${nounOne}${total === 1 ? '' : 's'}</span>
     </div>
     ${items.length ? `<div class="grid">${items.map((i) => posterCard(i)).join('')}</div>`
@@ -294,7 +307,7 @@ async function itemPage(id, params) {
     : `<a class="crumbs" href="#/library/${item.libraryId}">${esc(libraries.find((l) => l.id === item.libraryId)?.name || 'Library')}</a>`;
   const title = isEp ? `${item.episodeNumber != null ? `${item.episodeNumber}. ` : ''}${item.title}` : item.title;
   const unmatched = item.matchStatus === 'unmatched';
-  const canIdentify = item.type === 'movie' || item.type === 'series';
+  const canIdentify = me.role === 'admin' && (item.type === 'movie' || item.type === 'series');
 
   app.innerHTML = `<section class="detail-hero">
       <div class="hero-bg">${item.backdrop ? `<img src="${esc(item.backdrop)}" alt="">` : ''}</div>
@@ -316,7 +329,7 @@ async function itemPage(id, params) {
       <div class="actions">
         ${playButtons(item)}
         ${canIdentify ? `<button class="btn${unmatched ? ' primary' : ''}" id="identify">${icon('search')}Fix match</button>` : ''}
-        <button class="btn" id="refresh">${icon('refresh')}Refresh details</button>
+        ${me.role === 'admin' ? `<button class="btn" id="refresh">${icon('refresh')}Refresh details</button>` : ''}
         ${item.studios?.length ? `<span class="muted small" style="align-self:center">${esc(item.studios.join(', '))}</span>` : ''}
       </div>
     </section>
@@ -325,7 +338,7 @@ async function itemPage(id, params) {
     ${filesSection(item.files)}
     <div style="height:40px"></div>`;
 
-  app.querySelector('#refresh').addEventListener('click', async (e) => {
+  app.querySelector('#refresh')?.addEventListener('click', async (e) => {
     e.currentTarget.disabled = true;
     try { await api(`/items/${id}/refresh`, { method: 'POST' }); toast('Details refreshed'); router({ quiet: true }); }
     catch (err) { toast(err.message, true); e.currentTarget.disabled = false; }
@@ -449,6 +462,11 @@ function folderPicker(start) {
 }
 
 async function settingsPage() {
+  if (me.role !== 'admin') {
+    app.innerHTML = '<div class="page settings"><h1 class="page-title">Your account</h1><section class="panel" id="account-panel"></section></div>';
+    accountPanel(app.querySelector('#account-panel'), me);
+    return;
+  }
   const [s, status] = await Promise.all([api('/settings'), api('/scan/status')]);
   settings = s;
   const languages = [['en-GB', 'English (UK)'], ['en-US', 'English (US)'], ['fr-FR', 'French'], ['de-DE', 'German'], ['es-ES', 'Spanish'], ['it-IT', 'Italian'], ['nl-NL', 'Dutch'], ['pt-PT', 'Portuguese'], ['pl-PL', 'Polish'], ['sv-SE', 'Swedish'], ['ja-JP', 'Japanese'], ['ko-KR', 'Korean']];
@@ -488,6 +506,9 @@ async function settingsPage() {
     </section>
 
     <section class="panel" id="clients-panel"></section>
+    <section class="panel" id="indexers-panel"></section>
+    <section class="panel" id="profiles-panel"></section>
+    <section class="panel" id="requests-panel"></section>
     <section class="panel" id="naming-panel"></section>
 
     <section class="panel">
@@ -503,6 +524,8 @@ async function settingsPage() {
       </div>
       <div class="form-actions"><button class="btn primary" id="save">Save settings</button><span class="muted small">Gawp ${esc(s.version)}</span></div>
     </section>
+    <section class="panel" id="users-panel"></section>
+    <section class="panel" id="account-panel"></section>
   </div>`;
 
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
@@ -510,6 +533,13 @@ async function settingsPage() {
     if (params.get('section') === 'clients') app.querySelector('#clients-panel').scrollIntoView({ block: 'start' });
   }).catch((err) => { app.querySelector('#clients-panel').textContent = err.message; });
   namingPanel(app.querySelector('#naming-panel')).catch(() => {});
+  indexersPanel(app.querySelector('#indexers-panel')).then(() => {
+    if (params.get('section') === 'indexers') app.querySelector('#indexers-panel').scrollIntoView({ block: 'start' });
+  }).catch(() => {});
+  profilesPanel(app.querySelector('#profiles-panel')).catch(() => {});
+  requestsPanel(app.querySelector('#requests-panel')).catch(() => {});
+  usersPanel(app.querySelector('#users-panel'), me).catch(() => {});
+  accountPanel(app.querySelector('#account-panel'), me);
 
   const chosen = app.querySelector('#chosen');
   const drawChosen = () => {
@@ -587,6 +617,9 @@ async function router({ quiet = false } = {}) {
     else if ((m = pathPart.match(/^\/item\/(\d+)$/))) await itemPage(m[1], params);
     else if (pathPart === '/settings') await settingsPage();
     else if (pathPart === '/downloads') await downloadsPage();
+    else if (pathPart === '/discover') await discoverPage(params);
+    else if (pathPart === '/wanted') await wantedPage(params);
+    else if ((m = pathPart.match(/^\/wanted\/(\d+)$/))) await wantedItemPage(m[1], params);
     else if (pathPart === '/import') await importPage(params);
     else if ((m = pathPart.match(/^\/play\/(\d+)$/))) {
       document.body.classList.add('playing');
@@ -602,9 +635,16 @@ async function router({ quiet = false } = {}) {
 }
 
 window.addEventListener('hashchange', () => router());
+window.addEventListener('gawp:signedout', () => { if (me) location.reload(); });
 (async () => {
+  const helpers = { app, api, esc, toast, icon, folderPicker, dialog, getLibraries: () => libraries, getMe: () => me };
+  setupAccount(helpers);
+  setupDownloads(helpers);
+  setupWanted(helpers);
+  let state;
+  try { state = await api('/auth/state'); } catch { state = { setupNeeded: false, user: null }; }
+  me = state.user || await authScreen(state);
   try { settings = await api('/settings'); await loadLibraries(); } catch { /* shown by router */ }
-  setupDownloads({ app, api, esc, toast, icon, folderPicker, dialog, getLibraries: () => libraries });
   router();
   pollScan();
   pollDownloads();

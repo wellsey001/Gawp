@@ -16,12 +16,14 @@ const movies = [
   { id: 348, title: 'Alien', release_date: '1979-05-25', genres: ['Horror', 'Science Fiction'], runtime: 117, vote: 8.1, cert: '15', hue: 160 },
   { id: 530915, title: '1917', release_date: '2019-12-25', genres: ['War', 'Drama', 'History'], runtime: 119, vote: 8.0, cert: '15', hue: 45 },
   { id: 1891, title: 'The Empire Strikes Back', release_date: '1980-05-20', genres: ['Adventure', 'Action', 'Science Fiction'], runtime: 124, vote: 8.4, cert: 'U', hue: 200 },
+  { id: 999001, title: 'Next Summer Blockbuster', release_date: new Date(Date.now() + 40 * 86400000).toISOString().slice(0, 10), genres: ['Action'], runtime: 130, vote: 0, cert: '12A', hue: 300 },
   { id: 120, title: 'The Lord of the Rings: The Fellowship of the Ring', release_date: '2001-12-18', genres: ['Adventure', 'Fantasy'], runtime: 179, vote: 8.4, cert: '12', hue: 90 },
 ];
 const shows = [
   { id: 1396, name: 'Breaking Bad', first_air_date: '2008-01-20', genres: ['Drama', 'Crime'], vote: 8.9, cert: '15', hue: 80, seasons: { 1: 7, 2: 13 }, network: 'AMC' },
   { id: 19885, name: 'Sherlock', first_air_date: '2010-07-25', genres: ['Crime', 'Drama', 'Mystery'], vote: 8.5, cert: '12', hue: 220, seasons: { 1: 3, 2: 3 }, network: 'BBC One' },
   { id: 63404, name: 'Taskmaster', first_air_date: '2015-07-28', genres: ['Comedy', 'Reality'], vote: 8.3, cert: '12', hue: 0, seasons: { 10: 10 }, network: 'Channel 4' },
+  { id: 95480, name: 'Slow Horses', first_air_date: '2022-04-01', genres: ['Drama', 'Thriller'], vote: 8.2, cert: '15', hue: 120, seasons: { 1: 6, 5: 6 }, network: 'Apple TV+', weekly: 5 },
   { id: 2316, name: 'The Office', first_air_date: '2005-03-24', genres: ['Comedy'], vote: 8.6, cert: '12', hue: 190, seasons: { 3: 25 }, network: 'NBC' },
 ];
 
@@ -37,7 +39,10 @@ function movieOut(m) {
     genres: m.genres.map((name, i) => ({ id: i, name })), production_companies: [{ name: 'Mock Pictures' }],
     poster_path: `/poster-${slug(m.title)}.jpg`, backdrop_path: `/backdrop-${slug(m.title)}.jpg`, imdb_id: m.imdb || `tt${m.id}`,
     credits: { cast: cast(m.title), crew: [{ job: 'Director', name: 'Dana Director', profile_path: null }] },
-    release_dates: { results: [{ iso_3166_1: 'GB', release_dates: [{ certification: m.cert }] }] },
+    release_dates: { results: [{ iso_3166_1: 'GB', release_dates: [
+      { certification: m.cert, type: 3, release_date: `${m.release_date}T00:00:00.000Z` },
+      { certification: m.cert, type: 4, release_date: new Date(Date.parse(m.release_date) + 100 * 86400000).toISOString() },
+    ] }] },
     images: { logos: [] },
   };
 }
@@ -48,7 +53,7 @@ function tvOut(s) {
     episode_run_time: [45], poster_path: `/poster-${slug(s.name)}.jpg`, backdrop_path: `/backdrop-${slug(s.name)}.jpg`,
     seasons: Object.keys(s.seasons).map((n) => ({ season_number: Number(n) })),
     created_by: [{ name: 'Casey Creator' }], credits: { cast: cast(s.name), crew: [] },
-    external_ids: { imdb_id: `tt${s.id}`, tvdb_id: s.id * 3 }, content_ratings: { results: [{ iso_3166_1: 'GB', rating: s.cert }] },
+    external_ids: { imdb_id: `tt${s.id}`, tvdb_id: s.id * 3 }, status: s.weekly ? 'Returning Series' : 'Ended', content_ratings: { results: [{ iso_3166_1: 'GB', rating: s.cert }] },
     images: { logos: [] },
   };
 }
@@ -121,7 +126,9 @@ const server = http.createServer(async (req, res) => {
       episodes: Array.from({ length: x.seasons[n] }, (_, i) => ({
         id: x.id * 10000 + n * 100 + i + 1, episode_number: i + 1, name: `${x.name} Episode ${i + 1}`,
         overview: `Placeholder synopsis for episode ${i + 1}.`, still_path: `/still-${slug(x.name)}-${n}-${i + 1}.jpg`,
-        air_date: x.first_air_date, runtime: 45, vote_average: 8, crew: [], guest_stars: [],
+        // A show with "weekly" set has that season airing one episode a week, starting 3 days ago
+        air_date: x.weekly === n ? new Date(Date.now() + (i * 7 - 3) * 86400000).toISOString().slice(0, 10) : x.first_air_date,
+        runtime: 45, vote_average: 8, crew: [], guest_stars: [],
       })),
     });
   }
