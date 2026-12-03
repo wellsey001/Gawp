@@ -96,6 +96,69 @@ const MIGRATIONS = [
   );
   CREATE INDEX playstate_recent ON playstate(last_played);
   `,
+  // 3 — download clients, the downloads they're handling, and what got imported
+  `
+  CREATE TABLE download_clients (
+    id                  INTEGER PRIMARY KEY,
+    name                TEXT NOT NULL,
+    type                TEXT NOT NULL,            -- qbittorrent | sabnzbd
+    url                 TEXT NOT NULL,
+    username            TEXT,
+    password            TEXT,
+    api_key             TEXT,
+    movie_category      TEXT,
+    tv_category         TEXT,
+    movie_library_id    INTEGER REFERENCES libraries(id) ON DELETE SET NULL,
+    tv_library_id       INTEGER REFERENCES libraries(id) ON DELETE SET NULL,
+    path_maps           TEXT NOT NULL DEFAULT '[]',  -- [{remote, local}]
+    import_action       TEXT NOT NULL DEFAULT 'auto', -- auto | hardlink | copy | move
+    remove_after_import INTEGER NOT NULL DEFAULT 0,
+    enabled             INTEGER NOT NULL DEFAULT 1,
+    created_at          TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE downloads (
+    id             INTEGER PRIMARY KEY,
+    client_id      INTEGER NOT NULL REFERENCES download_clients(id) ON DELETE CASCADE,
+    remote_id      TEXT NOT NULL,
+    title          TEXT NOT NULL,
+    category       TEXT,
+    kind           TEXT,                 -- movie | episode
+    library_id     INTEGER REFERENCES libraries(id) ON DELETE SET NULL,
+    status         TEXT NOT NULL,        -- queued | downloading | paused | stalled | checking | completed | seeding | failed | removed
+    progress       REAL NOT NULL DEFAULT 0,
+    size           INTEGER,
+    speed          INTEGER,
+    eta            INTEGER,
+    remote_path    TEXT,
+    local_path     TEXT,
+    error          TEXT,
+    is_torrent     INTEGER NOT NULL DEFAULT 0,
+    import_status  TEXT NOT NULL DEFAULT 'waiting', -- waiting | pending | importing | imported | partial | skipped | review | failed | ignored
+    import_message TEXT,
+    import_attempts INTEGER NOT NULL DEFAULT 0,
+    added_at       TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at     TEXT NOT NULL DEFAULT (datetime('now')),
+    finished_at    TEXT,
+    UNIQUE (client_id, remote_id)
+  );
+  CREATE INDEX downloads_status ON downloads(import_status);
+
+  CREATE TABLE import_history (
+    id          INTEGER PRIMARY KEY,
+    download_id INTEGER REFERENCES downloads(id) ON DELETE SET NULL,
+    source_path TEXT NOT NULL,
+    dest_path   TEXT,
+    library_id  INTEGER REFERENCES libraries(id) ON DELETE SET NULL,
+    title       TEXT,
+    kind        TEXT,
+    action      TEXT,          -- hardlink | copy | move
+    result      TEXT NOT NULL, -- imported | upgraded | skipped | failed
+    message     TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX import_history_recent ON import_history(created_at);
+  `,
 ];
 
 export function openDatabase(dataDir) {

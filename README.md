@@ -4,14 +4,14 @@
 
 A self-hosted media server with library management built in, so there's no separate Sonarr/Radarr/Jellyseerr stack to run. Named for what you do at the telly.
 
-**Status: chunk 2 of 6.** Gawp scans your folders, fetches posters and details from TMDB, and plays everything in the browser with resume, subtitles and next-episode autoplay.
+**Status: chunk 3 of 6.** Gawp scans your folders, fetches posters and details from TMDB, plays everything in the browser, and picks up finished downloads from qBittorrent and SABnzbd, renaming and filing them for you.
 
 | Chunk | What it adds | Status |
 |---|---|---|
 | 1 | Library scanner, filename parser, TMDB metadata, database, browsing UI | ✅ Done |
 | 2 | Playback in the browser: direct play, repackaging, conversion, subtitles, resume | ✅ Done |
-| 3 | Download-client integration, import and rename | Next |
-| 4 | Indexer search, release parsing, quality profiles | |
+| 3 | qBittorrent and SABnzbd, automatic import and renaming, manual import, upgrades | ✅ Done |
+| 4 | Indexer search, wanted lists, quality profiles | Next |
 | 5 | Hardware-accelerated conversion (Intel QSV, NVIDIA), HDR tone-mapping, quality picker | |
 | 6 | Jellyfin API compatibility, so Findroid, Swiftfin and Infuse work | |
 
@@ -59,7 +59,37 @@ GAWP_TMDB_API=http://localhost:9999/3 GAWP_TMDB_IMAGES=http://localhost:9999/t/p
 | `TMDB_API_KEY` | none | Used when no key is saved in Settings. Takes a v3 key or a v4 read token |
 | `GAWP_SCAN_ON_START` | `1` | Set to `0` to skip the scan at startup |
 | `GAWP_MAX_TRANSCODES` | `3` | How many videos can be converted at once |
+| `GAWP_DOWNLOAD_POLL` | `15` | Seconds between checks on the download clients |
 | `GAWP_X264_PRESET` | `veryfast` | x264 speed/quality trade-off when converting (`ultrafast` for weak CPUs) |
+
+## Downloads and importing
+
+In **Settings → Download clients**, add qBittorrent and/or SABnzbd. Gawp only looks at downloads in its own categories (`gawp-films` and `gawp-tv` by default). Set those as the category when you add something, or use **Add download** in Gawp and it sets the category for you.
+
+When a download finishes, Gawp:
+
+1. Works out what it is from the release name, and looks it up on TMDB.
+2. Renames it, for example `The Matrix (1999) [tmdbid-603]/The Matrix (1999) - Bluray-1080p.mkv`. You can change the pattern under **Settings → Renaming**.
+3. Puts it in the right library. Torrents are hardlinked, so they keep seeding without using extra space. Usenet downloads are moved.
+4. Brings along subtitles (`.srt` next to the video, or in a `Subs` folder).
+5. If you already have it in worse quality, swaps it. The old file goes to a `.gawp-recycle` folder in the library for 7 days.
+
+Anything Gawp isn't sure about lands under **Downloads → Needs you** for you to check. **Import a folder** does the same for files you already have lying around.
+
+### Paths, containers and hardlinks
+
+If qBittorrent runs in its own container, it sees its downloads under a different path from Gawp. In the client settings, tell Gawp how they line up, for example `/data/torrents` in qBittorrent is `/downloads/torrents` in Gawp.
+
+Hardlinks only work when the download and the library are on the same filesystem, and both are inside the **same** container mapping. With separate `Media` and `Downloads` mappings, Gawp falls back to copying, which works but uses double the space while a torrent seeds. To get hardlinks on Unraid, use the [TRaSH Guides](https://trash-guides.info/File-and-Folder-Structure/How-to-set-up/Unraid/) layout:
+
+```
+/mnt/user/data/
+  torrents/   (qBittorrent writes here)
+  usenet/     (SABnzbd writes here)
+  media/      (your libraries)
+```
+
+Then map `/mnt/user/data` to `/data` in Gawp *and* in the download clients, and use `/data/media/...` for your libraries.
 
 ## How playback works
 
@@ -118,7 +148,10 @@ test/          parser tests and a fake TMDB server
 
 ## Known gaps
 
-- **No sign-in yet.** Keep the port on your LAN. Don't forward it to the internet until user accounts land.
+- **No sign-in yet.** Keep the port on your LAN. Don't forward it to the internet until user accounts land. This matters more now that Gawp can control your download clients and write to your media folders.
+- Download client passwords and API keys are stored unencrypted in the database in `/config`.
+- RAR'd releases need unpacking first. SABnzbd does this itself; for torrents use something like Unpackerr.
+- Only qBittorrent and SABnzbd so far. Transmission, Deluge and NZBGet could follow.
 - Converting uses the CPU only for now. A 4K HEVC file will struggle on a weak CPU. Hardware conversion comes in chunk 5.
 - HDR files that need converting will look washed out until tone-mapping lands.
 - Picture subtitles (PGS/DVD) are drawn on by converting, which hasn't been tested on real Blu-ray rips yet.

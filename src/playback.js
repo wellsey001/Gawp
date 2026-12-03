@@ -140,7 +140,7 @@ export function ffmpegStream(req, res, { filePath, probe, mode, start = 0, audio
 
 // ---------- subtitles ----------
 
-const LANG_WORDS = { english: 'en', eng: 'en', en: 'en', french: 'fr', fre: 'fr', fra: 'fr', german: 'de', ger: 'de', deu: 'de', spanish: 'es', spa: 'es', italian: 'it', ita: 'it', dutch: 'nl', dut: 'nl', nld: 'nl', portuguese: 'pt', por: 'pt', polish: 'pl', pol: 'pl', swedish: 'sv', swe: 'sv', japanese: 'ja', jpn: 'ja', korean: 'ko', kor: 'ko', chinese: 'zh', chi: 'zh', zho: 'zh', russian: 'ru', rus: 'ru', arabic: 'ar', ara: 'ar', danish: 'da', dan: 'da', norwegian: 'no', nor: 'no', finnish: 'fi', fin: 'fi', welsh: 'cy', wel: 'cy', cym: 'cy', irish: 'ga', gle: 'ga' };
+export const LANG_WORDS = { english: 'en', eng: 'en', en: 'en', french: 'fr', fre: 'fr', fra: 'fr', german: 'de', ger: 'de', deu: 'de', spanish: 'es', spa: 'es', italian: 'it', ita: 'it', dutch: 'nl', dut: 'nl', nld: 'nl', portuguese: 'pt', por: 'pt', polish: 'pl', pol: 'pl', swedish: 'sv', swe: 'sv', japanese: 'ja', jpn: 'ja', korean: 'ko', kor: 'ko', chinese: 'zh', chi: 'zh', zho: 'zh', russian: 'ru', rus: 'ru', arabic: 'ar', ara: 'ar', danish: 'da', dan: 'da', norwegian: 'no', nor: 'no', finnish: 'fi', fin: 'fi', welsh: 'cy', wel: 'cy', cym: 'cy', irish: 'ga', gle: 'ga' };
 
 /** .srt / .vtt / .ass files next to the video: "Movie (2010).en.forced.srt" */
 export function sidecarSubtitles(videoPath) {

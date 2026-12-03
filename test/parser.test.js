@@ -132,6 +132,7 @@ test('quality parsing', () => {
     resolution: '2160p', source: 'WEB-DL', codec: 'HEVC', hdr: 'Dolby Vision', group: 'FLUX',
   });
   assert.equal(parseQuality('Movie 2020 Remux 1080p').source, 'Remux');
+  assert.equal(parseQuality('blade_runner_2049_720p').resolution, '720p');
 });
 
 test('id extraction', () => {

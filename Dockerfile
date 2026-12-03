@@ -11,7 +11,7 @@ COPY web ./web
 ENV NODE_ENV=production \
     GAWP_DATA=/config \
     GAWP_PORT=8420 \
-    GAWP_BROWSE_ROOT=/media
+    GAWP_BROWSE_ROOT=/
 
 VOLUME ["/config"]
 EXPOSE 8420

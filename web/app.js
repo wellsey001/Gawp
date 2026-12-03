@@ -1,5 +1,6 @@
 // Gawp web UI — plain modules, hash routing, no build step.
 import { openPlayer, clock } from './player.js';
+import { setup as setupDownloads, downloadsPage, importPage, stopDownloads, clientsPanel, namingPanel } from './downloads.js';
 const app = document.getElementById('app');
 const nav = document.getElementById('nav');
 const dialog = document.getElementById('dialog');
@@ -41,6 +42,8 @@ const ICONS = {
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
   up: '<path d="M12 19V5M5 12l7-7 7 7"/>',
   refresh: '<path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  download: '<path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14"/>',
   play: '<path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z" fill="currentColor" stroke="none"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   restart: '<path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4.5h4.5"/>',
@@ -101,9 +104,25 @@ function renderNav() {
   const current = (href) => (route === href || (href !== '/' && route.startsWith(href + '?')) ? ' aria-current="page"' : '');
   nav.innerHTML = `<li><a href="#/"${current('/')}>${icon('home')}<span>Home</span></a></li>`
     + libraries.map((l) => `<li><a href="#/library/${l.id}"${current(`/library/${l.id}`)}>${icon(l.type)}<span>${esc(l.name)}</span>
-        <span class="count">${l.type === 'movies' ? l.counts.movies : l.counts.series}</span></a></li>`).join('');
+        <span class="count">${l.type === 'movies' ? l.counts.movies : l.counts.series}</span></a></li>`).join('')
+    + (dlSummary.clients || dlSummary.active || dlSummary.attention ? `<li><a href="#/downloads"${route.startsWith('/downloads') || route.startsWith('/import') ? ' aria-current="page"' : ''}>${icon('download')}<span>Downloads</span>
+        ${dlSummary.attention ? `<span class="count alert" title="Needs you">${dlSummary.attention}</span>` : dlSummary.active ? `<span class="count">${dlSummary.active}</span>` : ''}</a></li>` : '');
   document.querySelector('.nav-settings').toggleAttribute('aria-current', route.startsWith('/settings'));
   if (route.startsWith('/settings')) document.querySelector('.nav-settings').setAttribute('aria-current', 'page');
+}
+
+// ---------- downloads badge ----------
+let dlSummary = { active: 0, attention: 0, clients: 0 };
+let dlTimer;
+async function pollDownloads() {
+  clearTimeout(dlTimer);
+  try {
+    const next = await api('/downloads/summary');
+    const changed = JSON.stringify(next) !== JSON.stringify(dlSummary);
+    dlSummary = next;
+    if (changed) renderNav();
+  } catch { /* server restarting */ }
+  dlTimer = setTimeout(pollDownloads, 10000);
 }
 
 // ---------- scan status (poll) ----------
@@ -403,6 +422,7 @@ function identifyDialog(item) {
 
 function folderPicker(start) {
   return new Promise((resolve) => {
+    if (dialog.open) dialog.close();
     dialog.innerHTML = `<div class="dlg">
       <div class="dlg-head"><h2>Choose a folder</h2></div>
       <div class="dlg-body"><p class="folder-path" id="fp"></p><ul class="folders" id="fl"></ul></div>
@@ -467,6 +487,9 @@ async function settingsPage() {
       <div class="form-actions"><button class="btn primary" id="create">Add library and scan</button></div>
     </section>
 
+    <section class="panel" id="clients-panel"></section>
+    <section class="panel" id="naming-panel"></section>
+
     <section class="panel">
       <h2>Artwork and details</h2>
       <p>Gawp gets posters, descriptions and cast from The Movie Database. Create a free account, then copy the API key or the “API Read Access Token” from <a class="link" href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">your TMDB API settings</a>.</p>
@@ -481,6 +504,12 @@ async function settingsPage() {
       <div class="form-actions"><button class="btn primary" id="save">Save settings</button><span class="muted small">Gawp ${esc(s.version)}</span></div>
     </section>
   </div>`;
+
+  const params = new URLSearchParams(location.hash.split('?')[1] || '');
+  clientsPanel(app.querySelector('#clients-panel')).then(() => {
+    if (params.get('section') === 'clients') app.querySelector('#clients-panel').scrollIntoView({ block: 'start' });
+  }).catch((err) => { app.querySelector('#clients-panel').textContent = err.message; });
+  namingPanel(app.querySelector('#naming-panel')).catch(() => {});
 
   const chosen = app.querySelector('#chosen');
   const drawChosen = () => {
@@ -545,6 +574,7 @@ let pageCleanup = null;
 async function router({ quiet = false } = {}) {
   clearInterval(heroTimer);
   if (pageCleanup) { const c = pageCleanup; pageCleanup = null; c(); }
+  stopDownloads();
   const hash = location.hash.slice(1) || '/';
   const [pathPart, queryPart] = hash.split('?');
   const params = new URLSearchParams(queryPart || '');
@@ -556,6 +586,8 @@ async function router({ quiet = false } = {}) {
     else if ((m = pathPart.match(/^\/library\/(\d+)$/))) await libraryPage(m[1], params);
     else if ((m = pathPart.match(/^\/item\/(\d+)$/))) await itemPage(m[1], params);
     else if (pathPart === '/settings') await settingsPage();
+    else if (pathPart === '/downloads') await downloadsPage();
+    else if (pathPart === '/import') await importPage(params);
     else if ((m = pathPart.match(/^\/play\/(\d+)$/))) {
       document.body.classList.add('playing');
       pageCleanup = await openPlayer(app, m[1], params);
@@ -572,6 +604,8 @@ async function router({ quiet = false } = {}) {
 window.addEventListener('hashchange', () => router());
 (async () => {
   try { settings = await api('/settings'); await loadLibraries(); } catch { /* shown by router */ }
+  setupDownloads({ app, api, esc, toast, icon, folderPicker, dialog, getLibraries: () => libraries });
   router();
   pollScan();
+  pollDownloads();
 })();

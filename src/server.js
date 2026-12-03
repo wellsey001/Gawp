@@ -10,6 +10,8 @@ import { tmdbClient, searchCandidates, identify, refreshMovie, refreshSeries } f
 import { IMAGE_BASE } from './tmdb.js';
 import { resolutionLabel } from './probe.js';
 import { directStream, ffmpegStream, findKeyframe, subtitleTracks, subtitleVtt, sessions } from './playback.js';
+import { registerDownloadRoutes } from './routes-downloads.js';
+import { startMonitor } from './downloads.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.join(__dirname, '..', 'web');
@@ -601,6 +603,8 @@ async function handleStream(req, res, fileId, kind, query) {
   throw new HttpError(404, 'Not found');
 }
 
+registerDownloadRoutes({ route, db, ctx, HttpError });
+
 // ---------- server ----------
 
 async function handle(req, res) {
@@ -651,6 +655,7 @@ function scheduleScans() {
 server.listen(PORT, HOST, () => {
   log(`Gawp ${VERSION} listening on http://${HOST}:${PORT} (data: ${DATA_DIR})`);
   scheduleScans();
+  startMonitor(ctx);
   if (process.env.GAWP_SCAN_ON_START !== '0') requestScan(ctx);
 });
 

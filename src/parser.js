@@ -65,6 +65,7 @@ export function cleanTitle(raw) {
 }
 
 export function parseQuality(name) {
+  name = name.replace(/_/g, ' '); // underscores are separators in release names
   const q = {};
   const res = name.match(/\b(2160p|1080p|1080i|720p|576p|480p)\b/i) || (/\b(4k|uhd)\b/i.test(name) ? ['2160p'] : null);
   if (res) q.resolution = res[0].toLowerCase().replace('4k', '2160p').replace('uhd', '2160p');
