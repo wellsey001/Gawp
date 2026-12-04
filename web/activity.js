@@ -34,7 +34,7 @@ export async function activityPage() {
   };
   app.innerHTML = `<div class="page activity">
     <h1 class="page-title">Now playing</h1>
-    <p class="muted">Conversion is using <b>${esc(ACCEL_SHORT[data.using] || data.using)}</b>. <a class="link" href="#/settings?section=playback">Playback settings</a></p>
+    <p class="muted">Conversion is using <b>${esc(ACCEL_SHORT[data.using] || data.using)}</b>. <a class="link" href="#/settings/playback">Playback settings</a></p>
     ${data.lastFallback ? `<div class="banner">The last ${esc(ACCEL_SHORT[data.lastFallback.accel])} conversion failed, so Gawp used the CPU instead: ${esc(data.lastFallback.why)}</div>` : ''}
     ${data.playing.length ? `<ul class="now-list">${data.playing.map((p) => {
       const d = describe(p);

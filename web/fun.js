@@ -72,7 +72,7 @@ export async function leaderboardPage(params) {
   app.innerHTML = `<div class="page">
     <div class="page-head"><h1 class="page-title">Leaderboard</h1>
       <div class="segmented" role="group" aria-label="Period">${Object.entries(PERIOD_LABEL).map(([k, l]) => `<button data-p="${k}" aria-pressed="${period === k}">${l}</button>`).join('')}</div></div>
-    ${mine.user.hidden ? '<div class="banner" style="margin:0 0 16px">You’re hidden from everyone else’s leaderboard and feed. <a href="#/settings">Change</a></div>' : ''}
+    ${mine.user.hidden ? '<div class="banner" style="margin:0 0 16px">You’re hidden from everyone else’s leaderboard and feed. <a href="#/settings/account">Change</a></div>' : ''}
     <div class="widgets">
       <section class="w big dark span-8" aria-label="Rankings">
         <div class="w-head"><h2>${PERIOD_LABEL[period]}</h2><span class="small" style="color:#C9CDE6">Hours watched</span></div>
@@ -169,9 +169,9 @@ export async function checkUnlocks() {
 export async function leaderboardToggle(el) {
   const { api } = h;
   const a = await api('/achievements');
-  el.innerHTML = `<h3>Leaderboard</h3>
-    <label class="check"><input type="checkbox" id="lb-show" ${a.user.hidden ? '' : 'checked'}> Show me on the leaderboard and in “What everyone’s been watching”</label>
-    <p class="small muted" style="margin:8px 0 0">When this is off, nobody else sees what you watch. You still earn badges.</p>`;
+  el.innerHTML = `<h2>Leaderboard</h2>
+    <p>When this is off, nobody else sees what you watch. You still earn badges.</p>
+    <label class="check"><input type="checkbox" id="lb-show" ${a.user.hidden ? '' : 'checked'}> Show me on the leaderboard and in “What everyone’s been watching”</label>`;
   el.querySelector('#lb-show').addEventListener('change', async (e) => {
     try { await api('/me/leaderboard', { method: 'PUT', body: { hidden: !e.target.checked } }); h.toast(e.target.checked ? 'You’re on the leaderboard' : 'You’re hidden from the leaderboard'); }
     catch (err) { h.toast(err.message, true); }

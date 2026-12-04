@@ -728,3 +728,25 @@ dialog:has(.releases-dlg) { width: min(900px, calc(100vw - 32px)); max-height: m
   .rank-badges { display: none; }
   .feed { grid-template-columns: 1fr; }
 }
+
+/* ---------- settings: side menu + one section at a time ---------- */
+.settings-layout { display: flex; gap: 16px; align-items: flex-start; }
+.settings-nav { flex: 0 0 250px; position: sticky; top: 90px; background: var(--sofa); border-radius: var(--r-mid); padding: 14px 10px; display: flex; flex-direction: column; gap: 14px; }
+.sn-group { display: flex; flex-direction: column; gap: 2px; }
+.sn-head { font-size: 12.5px; font-weight: 800; color: var(--muted); padding: 0 12px 4px; }
+.settings-nav a { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 10px; font-weight: 700; font-size: 14.5px; }
+.settings-nav a:hover { background: var(--cushion); }
+.settings-nav a[aria-current="page"] { background: var(--navy); color: #fff; }
+.settings-nav svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.settings-nav a[aria-current="page"] svg[viewBox] path[fill="currentColor"] { fill: #fff; }
+.sn-version { font-size: 12.5px; color: var(--dim); padding: 4px 12px 0; }
+.settings-body { flex: 1; min-width: 0; max-width: 900px; }
+.settings-body > .panel:first-child { margin-top: 0; }
+@media (max-width: 900px) {
+  .settings-layout { flex-direction: column; align-items: stretch; }
+  .settings-nav { position: static; flex: none; flex-direction: row; gap: 6px; overflow-x: auto; padding: 8px; scrollbar-width: none; }
+  .settings-nav::-webkit-scrollbar { display: none; }
+  .sn-group { flex-direction: row; gap: 4px; flex: none; }
+  .sn-head, .sn-version { display: none; }
+  .settings-nav a { white-space: nowrap; padding: 8px 12px; }
+}

@@ -76,8 +76,8 @@ export async function downloadsPage() {
     </div>
     ${empty ? `<div class="panel"><h2>Connect a download client</h2>
       <p>Link qBittorrent or SABnzbd and Gawp will pick up finished downloads, rename them and file them in your libraries. You can still import folders by hand without one.</p>
-      <a class="btn primary" href="#/settings?section=clients">Connect a client</a></div>` : ''}
-    ${sick.map((c) => `<div class="banner">${esc(c.name)} isn’t answering: ${esc(c.health.error)} <a href="#/settings?section=clients">Check settings</a></div>`).join('')}
+      <a class="btn primary" href="#/settings/clients">Connect a client</a></div>` : ''}
+    ${sick.map((c) => `<div class="banner">${esc(c.name)} isn’t answering: ${esc(c.health.error)} <a href="#/settings/clients">Check settings</a></div>`).join('')}
     ${data.attention.length ? `<section class="dl-section"><h2>Needs you</h2><ul class="dl-list">${data.attention.map((d) => row(d, 'attention')).join('')}</ul></section>` : ''}
     <section class="dl-section"><h2>In progress</h2>
       ${data.active.length ? `<ul class="dl-list">${data.active.map((d) => row(d, 'active')).join('')}</ul>` : `<p class="muted">Nothing downloading${empty ? '' : '. Downloads in Gawp’s categories show up here'}.</p>`}

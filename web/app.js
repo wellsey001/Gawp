@@ -59,6 +59,12 @@ const ICONS = {
   restart: '<path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4.5h4.5"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   trophy: trophyIcon,
+  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-9 9"/>',
+  file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
+  phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
+  people: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14a6.5 6.5 0 0 1 3 6"/>',
+  person: '<circle cx="12" cy="8" r="4"/><path d="M4.5 21a7.5 7.5 0 0 1 15 0"/>',
+  star: '<path d="m12 3 2.7 5.6 6.1.8-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.8z"/>',
   heart: '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z"/>',
 };
 const icon = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -183,7 +189,7 @@ async function pollScan() {
     if (lastRunning && !s.running) {
       await loadLibraries();
       const r = location.hash.slice(1) || '/';
-      if (r === '/' || r.startsWith('/library') || r.startsWith('/settings')) router({ quiet: true });
+      if (r === '/' || r.startsWith('/library') || r.startsWith('/settings/libraries') || r === '/settings') router({ quiet: true });
       if (s.lastResult) toast(`Scan finished: ${s.lastResult.added} added, ${s.lastResult.removed} removed`);
     }
     lastRunning = s.running;
@@ -223,7 +229,7 @@ async function homePage() {
       <div class="bars" aria-hidden="true"></div>
       <h1>Nothing on yet</h1>
       <p>Point Gawp at the folders where your films and TV live. It'll find everything, match it up and fetch the artwork.</p>
-      ${me.role === 'admin' ? '<a class="btn primary" href="#/settings">Add a library</a>' : '<p class="muted">Ask an admin to add one.</p>'}
+      ${me.role === 'admin' ? '<a class="btn primary" href="#/settings/libraries">Add a library</a>' : '<p class="muted">Ask an admin to add one.</p>'}
     </div></div>`;
     return;
   }
@@ -232,7 +238,7 @@ async function homePage() {
   const hour = new Date().getHours();
   const hello = hour < 5 ? 'Up late' : hour < 12 ? 'Morning' : hour < 18 ? 'Afternoon' : 'Evening';
   const keyBanner = me.role === 'admin' && settings && !settings.tmdbConfigured
-    ? `<div class="banner" style="margin:0 0 16px">Add a key from The Movie Database to get posters and descriptions. It's free. <a href="#/settings">Add key</a></div>` : '';
+    ? `<div class="banner" style="margin:0 0 16px">Add a key from The Movie Database to get posters and descriptions. It's free. <a href="#/settings/metadata">Add key</a></div>` : '';
 
   // Up next
   const u = w.upNext;
@@ -724,25 +730,66 @@ function folderPicker(start) {
   });
 }
 
-async function settingsPage() {
-  if (me.role !== 'admin') {
-    app.innerHTML = '<div class="page settings"><h1 class="page-title">Your account</h1><section class="panel" id="account-panel"></section><section class="panel" id="lb-panel"></section><section class="panel" id="apps-panel"></section></div>';
-    accountPanel(app.querySelector('#account-panel'), me);
-    leaderboardToggle(app.querySelector('#lb-panel')).catch(() => {});
-    appsPanel(app.querySelector('#apps-panel'), me).catch((err) => { app.querySelector('#apps-panel').textContent = err.message; });
-    return;
+const SETTINGS = [
+  { group: 'Library', items: [['libraries', 'Libraries', 'folder', true], ['metadata', 'Artwork and details', 'image', true]] },
+  { group: 'Getting things', items: [['clients', 'Download clients', 'download', true], ['indexers', 'Indexers', 'search', true], ['quality', 'Quality', 'star', true], ['requests', 'Requests and searching', 'wanted', true], ['naming', 'Naming and importing', 'file', true]] },
+  { group: 'Watching', items: [['playback', 'Playback', 'play', true], ['apps', 'Phone and TV apps', 'phone', false]] },
+  { group: 'People', items: [['people', 'People', 'people', true], ['account', 'Your account', 'person', false]] },
+];
+
+async function settingsPage(section, params) {
+  const admin = me.role === 'admin';
+  const allowed = SETTINGS.flatMap((g) => g.items).filter(([, , , adminOnly]) => admin || !adminOnly).map(([k]) => k);
+  const legacy = params?.get('section');
+  if (legacy) { location.replace(`#/settings/${{ clients: 'clients', indexers: 'indexers', playback: 'playback', apps: 'apps' }[legacy] || 'libraries'}`); return; }
+  if (!section || !allowed.includes(section)) section = admin ? 'libraries' : 'account';
+  const s = admin ? await api('/settings') : null;
+  if (s) settings = s;
+
+  const navHtml = SETTINGS.map((g) => {
+    const items = g.items.filter(([, , , adminOnly]) => admin || !adminOnly);
+    if (!items.length) return '';
+    return `<div class="sn-group"><span class="sn-head">${esc(g.group)}</span>${items.map(([k, label, ic]) => `<a href="#/settings/${k}"${k === section ? ' aria-current="page"' : ''}>${icon(ic)}<span>${esc(label)}</span></a>`).join('')}</div>`;
+  }).join('');
+  const title = SETTINGS.flatMap((g) => g.items).find(([k]) => k === section)[1];
+  app.innerHTML = `<div class="page">
+    <h1 class="page-title">${admin ? 'Settings' : 'Your account'}</h1>
+    <div class="settings-layout">
+      <nav class="settings-nav" aria-label="Settings sections">${navHtml}${s ? `<span class="sn-version">Gawp ${esc(s.version)}</span>` : ''}</nav>
+      <div class="settings-body" id="sbody" aria-label="${esc(title)}"></div>
+    </div>
+  </div>`;
+  const body = app.querySelector('#sbody');
+  if (window.matchMedia('(max-width: 900px)').matches) app.querySelector('.settings-nav [aria-current]')?.scrollIntoView({ inline: 'center', block: 'nearest' });
+  const panel = (id) => { const el = document.createElement('section'); el.className = 'panel'; if (id) el.id = id; body.appendChild(el); return el; };
+  const fail = (el) => (err) => { el.innerHTML = `<h2>${esc(title)}</h2><p class="bad">${esc(err.message)}</p>`; };
+
+  switch (section) {
+    case 'libraries': return librariesSection(body, s);
+    case 'metadata': return metadataSection(body, s);
+    case 'clients': { const el = panel(); return clientsPanel(el).catch(fail(el)); }
+    case 'indexers': { const el = panel(); return indexersPanel(el).catch(fail(el)); }
+    case 'quality': { const el = panel(); return profilesPanel(el).catch(fail(el)); }
+    case 'requests': { const el = panel(); return requestsPanel(el).catch(fail(el)); }
+    case 'naming': { const el = panel(); return namingPanel(el).catch(fail(el)); }
+    case 'playback': { const el = panel(); return playbackPanel(el).catch(fail(el)); }
+    case 'apps': { const el = panel(); return appsPanel(el, me).catch(fail(el)); }
+    case 'people': { const el = panel(); return usersPanel(el, me).catch(fail(el)); }
+    case 'account': {
+      accountPanel(panel(), me);
+      const lb = panel();
+      return leaderboardToggle(lb).catch(fail(lb));
+    }
+    default: return undefined;
   }
-  const [s, status] = await Promise.all([api('/settings'), api('/scan/status')]);
-  settings = s;
-  const languages = [['en-GB', 'English (UK)'], ['en-US', 'English (US)'], ['fr-FR', 'French'], ['de-DE', 'German'], ['es-ES', 'Spanish'], ['it-IT', 'Italian'], ['nl-NL', 'Dutch'], ['pt-PT', 'Portuguese'], ['pl-PL', 'Polish'], ['sv-SE', 'Swedish'], ['ja-JP', 'Japanese'], ['ko-KR', 'Korean']];
+}
+
+async function librariesSection(body, s) {
+  const status = await api('/scan/status');
   const draft = { name: '', type: 'movies', paths: [] };
-
-  app.innerHTML = `<div class="page settings">
-    <h1 class="page-title">Settings</h1>
-
-    <section class="panel">
+  body.innerHTML = `<section class="panel">
       <h2>Libraries</h2>
-      <p>Each library is one or more folders of the same kind. Gawp checks them every ${s.scanIntervalHours || 'few'} hours for new files.</p>
+      <p>Each library is one or more folders of the same kind.</p>
       <div class="lib-list">${libraries.map((l) => `<div class="lib">
         <div><b>${esc(l.name)}</b> <span class="muted small">${l.type === 'movies' ? `${l.counts.movies} films` : `${l.counts.series} shows, ${l.counts.episodes} episodes`}${l.counts.unmatched ? `, ${l.counts.unmatched} unmatched` : ''}</span>
           <div class="paths">${l.paths.map(esc).join('<br>')}</div>
@@ -753,8 +800,11 @@ async function settingsPage() {
           <button class="btn danger ghost" data-delete="${l.id}">Remove</button>
         </div></div>`).join('') || '<p class="muted" style="margin:0">No libraries yet. Add one below.</p>'}</div>
       ${status.errors.length ? `<ul class="errors">${status.errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>` : ''}
+      <div class="form-row" style="margin-top:18px;align-items:end">
+        <div class="field"><label for="interval">Check for new files every</label><select class="input" id="interval">${[[1, 'Hour'], [3, '3 hours'], [6, '6 hours'], [12, '12 hours'], [24, 'Day'], [0, 'Never (scan by hand)']].map(([v, n]) => `<option value="${v}" ${v === s.scanIntervalHours ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+        <div><button class="btn" id="scan-all">Scan everything now</button></div>
+      </div>
     </section>
-
     <section class="panel">
       <h2>Add a library</h2>
       <p>On Unraid, pick the folders you mapped into the container, for example /media/movies.</p>
@@ -764,21 +814,61 @@ async function settingsPage() {
           <button type="button" data-type="movies" aria-pressed="true">Films</button><button type="button" data-type="tv" aria-pressed="false">TV shows</button></div></div>
       </div>
       <div class="field" style="margin-top:16px"><label for="lp">Folders</label>
-        <div style="display:flex;gap:10px"><input class="input" id="lp" placeholder="/media/movies"><button class="btn" type="button" id="browse">${icon('folder')}Browse</button><button class="btn" type="button" id="addpath">Add</button></div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap"><input class="input" id="lp" placeholder="/media/movies" style="flex:1 1 220px"><button class="btn" type="button" id="browse">${icon('folder')}Browse</button><button class="btn" type="button" id="addpath">Add</button></div>
         <div class="chosen" id="chosen"></div>
       </div>
       <div class="form-actions"><button class="btn primary" id="create">Add library and scan</button></div>
-    </section>
+    </section>`;
 
-    <section class="panel" id="clients-panel"></section>
-    <section class="panel" id="indexers-panel"></section>
-    <section class="panel" id="profiles-panel"></section>
-    <section class="panel" id="requests-panel"></section>
-    <section class="panel" id="naming-panel"></section>
-    <section class="panel" id="playback-panel"></section>
-    <section class="panel" id="apps-panel"></section>
+  const chosen = body.querySelector('#chosen');
+  const drawChosen = () => {
+    chosen.innerHTML = draft.paths.map((p, i) => `<span class="chip">${esc(p)}<button aria-label="Remove ${esc(p)}" data-i="${i}">×</button></span>`).join('');
+    chosen.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => { draft.paths.splice(Number(b.dataset.i), 1); drawChosen(); }));
+  };
+  const addPath = (p) => { if (p && !draft.paths.includes(p)) draft.paths.push(p); drawChosen(); };
+  body.querySelectorAll('[data-type]').forEach((b) => b.addEventListener('click', () => {
+    draft.type = b.dataset.type;
+    body.querySelectorAll('[data-type]').forEach((x) => x.setAttribute('aria-pressed', x === b));
+  }));
+  body.querySelector('#browse').addEventListener('click', async () => addPath(await folderPicker(body.querySelector('#lp').value.trim() || undefined)));
+  body.querySelector('#addpath').addEventListener('click', () => { addPath(body.querySelector('#lp').value.trim()); body.querySelector('#lp').value = ''; });
+  body.querySelector('#create').addEventListener('click', async (e) => {
+    const typed = body.querySelector('#lp').value.trim();
+    if (typed) addPath(typed);
+    draft.name = body.querySelector('#ln').value.trim() || (draft.type === 'movies' ? 'Films' : 'TV');
+    e.currentTarget.disabled = true;
+    try {
+      await api('/libraries', { method: 'POST', body: draft });
+      toast(`Added ${draft.name}. Scanning now.`);
+      await loadLibraries();
+      pollScan();
+      router({ quiet: true });
+    } catch (err) { toast(err.message, true); e.currentTarget.disabled = false; }
+  });
+  body.querySelectorAll('[data-scan]').forEach((b) => b.addEventListener('click', async () => {
+    await api(`/libraries/${b.dataset.scan}/scan`, { method: 'POST', body: {} }); toast('Scan started'); pollScan();
+  }));
+  body.querySelector('#scan-all').addEventListener('click', async () => { await api('/scan', { method: 'POST', body: {} }); toast('Scanning every library'); pollScan(); });
+  body.querySelectorAll('[data-refresh]').forEach((b) => b.addEventListener('click', async () => {
+    await api(`/libraries/${b.dataset.refresh}/scan`, { method: 'POST', body: { refreshMetadata: true } }); toast('Refreshing all details'); pollScan();
+  }));
+  body.querySelectorAll('[data-delete]').forEach((b) => b.addEventListener('click', async () => {
+    const lib = libraries.find((l) => l.id === Number(b.dataset.delete));
+    if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = 'Click again to remove'; return; }
+    await api(`/libraries/${lib.id}`, { method: 'DELETE' });
+    toast(`Removed ${lib.name}. Your files weren't touched.`);
+    await loadLibraries();
+    router({ quiet: true });
+  }));
+  body.querySelector('#interval').addEventListener('change', async (e) => {
+    try { await api('/settings', { method: 'PUT', body: { scanIntervalHours: Number(e.target.value) } }); toast('Saved'); }
+    catch (err) { toast(err.message, true); }
+  });
+}
 
-    <section class="panel">
+function metadataSection(body, s) {
+  const languages = [['en-GB', 'English (UK)'], ['en-US', 'English (US)'], ['fr-FR', 'French'], ['de-DE', 'German'], ['es-ES', 'Spanish'], ['it-IT', 'Italian'], ['nl-NL', 'Dutch'], ['pt-PT', 'Portuguese'], ['pl-PL', 'Polish'], ['sv-SE', 'Swedish'], ['ja-JP', 'Japanese'], ['ko-KR', 'Korean']];
+  body.innerHTML = `<section class="panel">
       <h2>Artwork and details</h2>
       <p>Gawp gets posters, descriptions and cast from The Movie Database. Create a free account, then copy the API key or the “API Read Access Token” from <a class="link" href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">your TMDB API settings</a>.</p>
       <div class="field"><label for="key">TMDB API key</label><input class="input" id="key" autocomplete="off" placeholder="${s.tmdbConfigured ? `Saved (ends ${esc(s.tmdbKeyHint)})${s.tmdbFromEnv ? ' from TMDB_API_KEY' : ''}` : 'Paste your key'}"></div>
@@ -786,89 +876,18 @@ async function settingsPage() {
         <div class="field"><label for="lang">Language</label><select class="input" id="lang">${languages.map(([c, n]) => `<option value="${c}" ${c === s.language ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
         <div class="field"><label for="region">Age ratings from</label><select class="input" id="region">${[['GB', 'United Kingdom (BBFC)'], ['US', 'United States (MPA)'], ['IE', 'Ireland'], ['AU', 'Australia'], ['CA', 'Canada'], ['DE', 'Germany'], ['FR', 'France'], ['NL', 'Netherlands']].map(([c, n]) => `<option value="${c}" ${c === s.region ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
       </div>
-      <div class="form-row" style="margin-top:16px">
-        <div class="field"><label for="interval">Check for new files every</label><select class="input" id="interval">${[[1, 'Hour'], [3, '3 hours'], [6, '6 hours'], [12, '12 hours'], [24, 'Day'], [0, 'Never (scan by hand)']].map(([v, n]) => `<option value="${v}" ${v === s.scanIntervalHours ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
-      </div>
-      <div class="form-actions"><button class="btn primary" id="save">Save settings</button><span class="muted small">Gawp ${esc(s.version)}</span></div>
-    </section>
-    <section class="panel" id="users-panel"></section>
-    <section class="panel" id="account-panel"></section>
-    <section class="panel" id="lb-panel"></section>
-  </div>`;
-
-  const params = new URLSearchParams(location.hash.split('?')[1] || '');
-  clientsPanel(app.querySelector('#clients-panel')).then(() => {
-    if (params.get('section') === 'clients') app.querySelector('#clients-panel').scrollIntoView({ block: 'start' });
-  }).catch((err) => { app.querySelector('#clients-panel').textContent = err.message; });
-  namingPanel(app.querySelector('#naming-panel')).catch(() => {});
-  indexersPanel(app.querySelector('#indexers-panel')).then(() => {
-    if (params.get('section') === 'indexers') app.querySelector('#indexers-panel').scrollIntoView({ block: 'start' });
-  }).catch(() => {});
-  profilesPanel(app.querySelector('#profiles-panel')).catch(() => {});
-  requestsPanel(app.querySelector('#requests-panel')).catch(() => {});
-  playbackPanel(app.querySelector('#playback-panel')).then(() => {
-    if (params.get('section') === 'playback') app.querySelector('#playback-panel').scrollIntoView({ block: 'start' });
-  }).catch(() => {});
-  usersPanel(app.querySelector('#users-panel'), me).catch(() => {});
-  appsPanel(app.querySelector('#apps-panel'), me).then(() => {
-    if (params.get('section') === 'apps') app.querySelector('#apps-panel').scrollIntoView({ block: 'start' });
-  }).catch((err) => { app.querySelector('#apps-panel').textContent = err.message; });
-  accountPanel(app.querySelector('#account-panel'), me);
-  leaderboardToggle(app.querySelector('#lb-panel')).catch(() => {});
-
-  const chosen = app.querySelector('#chosen');
-  const drawChosen = () => {
-    chosen.innerHTML = draft.paths.map((p, i) => `<span class="chip">${esc(p)}<button aria-label="Remove ${esc(p)}" data-i="${i}">×</button></span>`).join('');
-    chosen.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => { draft.paths.splice(Number(b.dataset.i), 1); drawChosen(); }));
-  };
-  const addPath = (p) => { if (p && !draft.paths.includes(p)) draft.paths.push(p); drawChosen(); };
-  app.querySelectorAll('[data-type]').forEach((b) => b.addEventListener('click', () => {
-    draft.type = b.dataset.type;
-    app.querySelectorAll('[data-type]').forEach((x) => x.setAttribute('aria-pressed', x === b));
-  }));
-  app.querySelector('#browse').addEventListener('click', async () => addPath(await folderPicker(app.querySelector('#lp').value.trim() || undefined)));
-  app.querySelector('#addpath').addEventListener('click', () => { addPath(app.querySelector('#lp').value.trim()); app.querySelector('#lp').value = ''; });
-  app.querySelector('#create').addEventListener('click', async (e) => {
-    const typed = app.querySelector('#lp').value.trim();
-    if (typed) addPath(typed);
-    draft.name = app.querySelector('#ln').value.trim() || (draft.type === 'movies' ? 'Films' : 'TV');
+      <div class="form-actions"><button class="btn primary" id="save">Save</button></div>
+    </section>`;
+  body.querySelector('#save').addEventListener('click', async (e) => {
+    const req = { language: body.querySelector('#lang').value, region: body.querySelector('#region').value };
+    const key = body.querySelector('#key').value.trim();
+    if (key) req.tmdbApiKey = key;
     e.currentTarget.disabled = true;
     try {
-      await api('/libraries', { method: 'POST', body: draft });
-      toast(`Added ${draft.name}. Scanning now.`);
-      await loadLibraries();
-      pollScan();
-      settingsPage();
-    } catch (err) { toast(err.message, true); e.currentTarget.disabled = false; }
-  });
-  app.querySelectorAll('[data-scan]').forEach((b) => b.addEventListener('click', async () => {
-    await api(`/libraries/${b.dataset.scan}/scan`, { method: 'POST', body: {} }); toast('Scan started'); pollScan();
-  }));
-  app.querySelectorAll('[data-refresh]').forEach((b) => b.addEventListener('click', async () => {
-    await api(`/libraries/${b.dataset.refresh}/scan`, { method: 'POST', body: { refreshMetadata: true } }); toast('Refreshing all details'); pollScan();
-  }));
-  app.querySelectorAll('[data-delete]').forEach((b) => b.addEventListener('click', async () => {
-    const lib = libraries.find((l) => l.id === Number(b.dataset.delete));
-    if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = 'Click again to remove'; return; }
-    await api(`/libraries/${lib.id}`, { method: 'DELETE' });
-    toast(`Removed ${lib.name}. Your files weren't touched.`);
-    await loadLibraries();
-    settingsPage();
-  }));
-  app.querySelector('#save').addEventListener('click', async (e) => {
-    const body = {
-      language: app.querySelector('#lang').value,
-      region: app.querySelector('#region').value,
-      scanIntervalHours: Number(app.querySelector('#interval').value),
-    };
-    const key = app.querySelector('#key').value.trim();
-    if (key) body.tmdbApiKey = key;
-    e.currentTarget.disabled = true;
-    try {
-      await api('/settings', { method: 'PUT', body });
-      toast(key ? 'Saved. Key works.' : 'Settings saved');
+      await api('/settings', { method: 'PUT', body: req });
+      toast(key ? 'Saved. Key works.' : 'Saved');
       if (key && libraries.length) { await api('/scan', { method: 'POST', body: {} }); pollScan(); }
-      settingsPage();
+      router({ quiet: true });
     } catch (err) { toast(err.message, true); e.currentTarget.disabled = false; }
   });
 }
@@ -893,7 +912,7 @@ async function router({ quiet = false } = {}) {
     else if (pathPart === '/search') await searchPage(params);
     else if (pathPart === '/leaderboard') await leaderboardPage(params);
     else if (pathPart === '/achievements') await achievementsPage(params);
-    else if (pathPart === '/settings') await settingsPage();
+    else if ((m = pathPart.match(/^\/settings(?:\/([a-z]+))?$/))) await settingsPage(m[1], params);
     else if (pathPart === '/downloads') await downloadsPage();
     else if (pathPart === '/discover') await discoverPage(params);
     else if (pathPart === '/activity') await activityPage();
