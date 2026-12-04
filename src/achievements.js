@@ -1,4 +1,5 @@
 // Achievements, the leaderboard and the "what everyone's been watching" feed.
+import { notify } from './notify.js';
 // Only real finishes count (the player or a Jellyfin app reaching the credits), never "mark as watched".
 
 const localDay = (d = new Date()) => d.toLocaleDateString('en-CA'); // YYYY-MM-DD in the server's time zone (TZ)
@@ -96,6 +97,13 @@ export function evaluate(db, userId, { seen = false } = {}) {
     b.tiers.forEach((t, i) => {
       if (v >= t && !have.has(`${b.key}:${i}`)) { add.run(userId, b.key, i, seen ? 1 : 0); fresh.push({ key: b.key, tier: i }); }
     });
+  }
+  // Backfills (seen) stay quiet; real unlocks get announced, one message per badge at its highest new level
+  if (!seen && fresh.length) {
+    const who = db.prepare('SELECT username FROM users WHERE id = ?').get(userId)?.username;
+    const top = new Map();
+    for (const f of fresh) top.set(f.key, Math.max(top.get(f.key) ?? -1, f.tier));
+    for (const [key, tier] of top) { const b = BADGES.find((x) => x.key === key); notify(db, 'badge', { who, badge: b.name, tier: tierName(b, tier) }); }
   }
   return { metrics: m, fresh };
 }

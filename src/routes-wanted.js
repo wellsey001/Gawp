@@ -2,7 +2,8 @@
 import { tmdbClient } from './metadata.js';
 import { getSetting, setSetting } from './db.js';
 import { currentUser } from './auth.js';
-import { addWanted, wantedStatus, searchWanted, findReleases, grab, refreshWanted, rssSync, startWanted } from './wanted.js';
+import { addWanted, wantedStatus, searchWanted, findReleases, grab, refreshWanted, rssSync, startWanted, delaySettings } from './wanted.js';
+import { notify } from './notify.js';
 import { Indexer } from './indexers.js';
 import { QUALITIES, rank } from './quality.js';
 
@@ -98,8 +99,11 @@ export function registerWantedRoutes({ route, db, ctx, HttpError }) {
       ? { libraryId: Number(body.libraryId) || null, profileId: Number(body.profileId) || null, monitor: body.monitor, search: body.search !== false }
       : { monitor: kind === 'series' ? (['all', 'future', 'latest', 'first'].includes(body.monitor) ? body.monitor : 'all') : 'all', search: true };
     try {
-      const id = await addWanted(ctx, { kind, tmdbId, userId: currentUser().id, ...opts });
-      return wantedOut(db.prepare('SELECT * FROM wanted WHERE id = ?').get(id));
+      const existed = db.prepare('SELECT id FROM wanted WHERE kind = ? AND tmdb_id = ?').get(kind, tmdbId);
+      const id = await addWanted(ctx, { kind, tmdbId, userId: currentUser().id, seriesType: body.seriesType, ...opts });
+      const w = db.prepare('SELECT * FROM wanted WHERE id = ?').get(id);
+      if (!existed && !isAdmin()) notify(ctx, 'requested', { who: currentUser().username, title: w.title, kind: w.kind, wantedId: w.id });
+      return wantedOut(w);
     } catch (err) { throw new HttpError(400, err.message); }
   }, 'member');
 
@@ -115,6 +119,9 @@ export function registerWantedRoutes({ route, db, ctx, HttpError }) {
     out.grabs = db.prepare(`SELECT g.*, i.name AS indexer FROM grabs g LEFT JOIN indexers i ON i.id = g.indexer_id WHERE g.wanted_id = ? ORDER BY g.id DESC LIMIT 30`).all(w.id)
       .map((g) => ({ id: g.id, title: g.release_title, quality: g.quality, size: g.size, status: g.status, message: g.message, indexer: g.indexer, at: g.grabbed_at, episodes: g.episode_keys ? JSON.parse(g.episode_keys) : null }));
     out.blocklist = db.prepare('SELECT id, release_title AS title, reason, created_at AS at FROM blocklist WHERE wanted_id = ? ORDER BY id DESC').all(w.id);
+    out.pending = db.prepare('SELECT id, title, available_at AS until, episode_keys FROM pending_releases WHERE wanted_id = ? ORDER BY available_at').all(w.id)
+      .map((p) => ({ id: p.id, title: p.title, until: p.until, episodes: p.episode_keys ? JSON.parse(p.episode_keys) : null }));
+    out.seriesType = w.series_type || 'standard';
     return out;
   }, 'member');
 
@@ -122,6 +129,7 @@ export function registerWantedRoutes({ route, db, ctx, HttpError }) {
     const w = getWanted(params.id);
     if (body.profileId && db.prepare('SELECT 1 FROM quality_profiles WHERE id = ?').get(Number(body.profileId))) db.prepare('UPDATE wanted SET profile_id = ? WHERE id = ?').run(Number(body.profileId), w.id);
     if (body.libraryId) db.prepare('UPDATE wanted SET library_id = ? WHERE id = ?').run(Number(body.libraryId), w.id);
+    if (['standard', 'daily', 'anime'].includes(body.seriesType) && w.kind === 'series') db.prepare('UPDATE wanted SET series_type = ? WHERE id = ?').run(body.seriesType, w.id);
     if (body.monitor) {
       const valid = w.kind === 'movie' ? ['all', 'none'] : ['all', 'future', 'latest', 'first', 'none'];
       if (valid.includes(body.monitor)) {
@@ -149,8 +157,11 @@ export function registerWantedRoutes({ route, db, ctx, HttpError }) {
     return wantedOut(w, { withEpisodes: true });
   });
 
-  route('DELETE', '/api/wanted/:id', ({ params }) => {
-    db.prepare('DELETE FROM wanted WHERE id = ?').run(getWanted(params.id).id);
+  route('DELETE', '/api/wanted/:id', ({ params, query }) => {
+    const w = getWanted(params.id);
+    // Removed something a list added? Don't let the list put it back.
+    if (w.list_id || query?.get?.('exclude') === '1') db.prepare('INSERT OR IGNORE INTO list_exclusions (kind, tmdb_id, title) VALUES (?, ?, ?)').run(w.kind, w.tmdb_id, w.title);
+    db.prepare('DELETE FROM wanted WHERE id = ?').run(w.id);
     return { ok: true };
   });
 
@@ -268,6 +279,7 @@ export function registerWantedRoutes({ route, db, ctx, HttpError }) {
     id: r.id, name: r.name, qualities: JSON.parse(r.qualities), cutoff: r.cutoff, upgrades: !!r.upgrades,
     mustContain: r.must_contain, mustNotContain: r.must_not_contain, preferred: r.preferred,
     minSeeders: r.min_seeders, maxMovieGb: r.max_movie_gb, maxEpisodeGb: r.max_episode_gb,
+    minMovieGb: r.min_movie_gb, minEpisodeGb: r.min_episode_gb, minScore: r.min_score,
     inUse: db.prepare('SELECT COUNT(*) AS n FROM wanted WHERE profile_id = ?').get(r.id).n,
   });
   function profileFields(body) {
@@ -279,6 +291,8 @@ export function registerWantedRoutes({ route, db, ctx, HttpError }) {
       name: String(body.name || 'Profile').trim().slice(0, 60), qualities: JSON.stringify(qualities), cutoff, upgrades: body.upgrades === false ? 0 : 1,
       must_contain: String(body.mustContain || '').slice(0, 1000), must_not_contain: String(body.mustNotContain || '').slice(0, 1000), preferred: String(body.preferred || '').slice(0, 2000),
       min_seeders: Math.max(0, Number(body.minSeeders ?? 1) || 0), max_movie_gb: num(body.maxMovieGb), max_episode_gb: num(body.maxEpisodeGb),
+      min_movie_gb: num(body.minMovieGb), min_episode_gb: num(body.minEpisodeGb),
+      min_score: body.minScore === '' || body.minScore == null || !Number.isFinite(Number(body.minScore)) ? null : Math.round(Number(body.minScore)),
     };
   }
 
@@ -286,16 +300,17 @@ export function registerWantedRoutes({ route, db, ctx, HttpError }) {
 
   route('POST', '/api/profiles', ({ body }) => {
     const f = profileFields(body);
-    const id = Number(db.prepare(`INSERT INTO quality_profiles (name, qualities, cutoff, upgrades, must_contain, must_not_contain, preferred, min_seeders, max_movie_gb, max_episode_gb)
-                                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(f.name, f.qualities, f.cutoff, f.upgrades, f.must_contain, f.must_not_contain, f.preferred, f.min_seeders, f.max_movie_gb, f.max_episode_gb).lastInsertRowid);
+    const id = Number(db.prepare(`INSERT INTO quality_profiles (name, qualities, cutoff, upgrades, must_contain, must_not_contain, preferred, min_seeders, max_movie_gb, max_episode_gb, min_movie_gb, min_episode_gb, min_score)
+                                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(f.name, f.qualities, f.cutoff, f.upgrades, f.must_contain, f.must_not_contain, f.preferred, f.min_seeders, f.max_movie_gb, f.max_episode_gb, f.min_movie_gb, f.min_episode_gb, f.min_score).lastInsertRowid);
     return profileOut(db.prepare('SELECT * FROM quality_profiles WHERE id = ?').get(id));
   });
 
   route('PUT', '/api/profiles/:id', ({ params, body }) => {
     const f = profileFields(body);
-    db.prepare(`UPDATE quality_profiles SET name = ?, qualities = ?, cutoff = ?, upgrades = ?, must_contain = ?, must_not_contain = ?, preferred = ?, min_seeders = ?, max_movie_gb = ?, max_episode_gb = ? WHERE id = ?`)
-      .run(f.name, f.qualities, f.cutoff, f.upgrades, f.must_contain, f.must_not_contain, f.preferred, f.min_seeders, f.max_movie_gb, f.max_episode_gb, Number(params.id));
+    db.prepare(`UPDATE quality_profiles SET name = ?, qualities = ?, cutoff = ?, upgrades = ?, must_contain = ?, must_not_contain = ?, preferred = ?, min_seeders = ?, max_movie_gb = ?, max_episode_gb = ?,
+                min_movie_gb = ?, min_episode_gb = ?, min_score = ? WHERE id = ?`)
+      .run(f.name, f.qualities, f.cutoff, f.upgrades, f.must_contain, f.must_not_contain, f.preferred, f.min_seeders, f.max_movie_gb, f.max_episode_gb, f.min_movie_gb, f.min_episode_gb, f.min_score, Number(params.id));
     return profileOut(db.prepare('SELECT * FROM quality_profiles WHERE id = ?').get(Number(params.id)));
   });
 
@@ -315,6 +330,7 @@ export function registerWantedRoutes({ route, db, ctx, HttpError }) {
     defaultMoviesLibrary: getSetting(db, 'default_movies_library', null),
     defaultTvLibrary: getSetting(db, 'default_tv_library', null),
     rssMinutes: getSetting(db, 'rss_minutes', 30),
+    delay: delaySettings(db),
   }));
   route('PUT', '/api/wanted-settings', ({ body }) => {
     if (typeof body.membersCanRequest === 'boolean') setSetting(db, 'members_can_request', body.membersCanRequest);
@@ -322,6 +338,13 @@ export function registerWantedRoutes({ route, db, ctx, HttpError }) {
     if ('defaultMoviesLibrary' in body) setSetting(db, 'default_movies_library', Number(body.defaultMoviesLibrary) || null);
     if ('defaultTvLibrary' in body) setSetting(db, 'default_tv_library', Number(body.defaultTvLibrary) || null);
     if (Number(body.rssMinutes) >= 10) { setSetting(db, 'rss_minutes', Number(body.rssMinutes)); startWanted(ctx); }
+    if (body.delay && typeof body.delay === 'object') {
+      const mins = (v) => Math.max(0, Math.min(7 * 24 * 60, Math.round(Number(v) || 0)));
+      if ('usenet' in body.delay) setSetting(db, 'delay_usenet', mins(body.delay.usenet));
+      if ('torrent' in body.delay) setSetting(db, 'delay_torrent', mins(body.delay.torrent));
+      if (['usenet', 'torrent', 'either'].includes(body.delay.prefer)) setSetting(db, 'prefer_protocol', body.delay.prefer);
+      if (typeof body.delay.bypass === 'boolean') setSetting(db, 'delay_bypass', body.delay.bypass);
+    }
     return { ok: true };
   });
 }

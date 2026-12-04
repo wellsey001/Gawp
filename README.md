@@ -96,7 +96,41 @@ From then on Gawp:
 - Upgrades to better quality until the profile's "good enough" point.
 - If a download fails, blocklists that release and tries the next best.
 
-**Pick a release** on any film or episode shows every result, best first, with the reason any were turned down.
+**Pick a release** on any film or episode shows every result, best first, with the reason any were turned down, plus its formats (HDR, Atmos, HEVC…), release group and score.
+
+### Release rules
+
+Each quality profile has words that must or mustn't appear, and scores. Every line can be a plain word, a format (`hdr`, `dv`, `atmos`, `hevc`, `remux`…), a release group (`group: FLUX`) or a regular expression (`/\bREPACK\b/`). Scores are `term = number`; set a lowest score to grab and minimum as well as maximum sizes.
+
+### Waiting for a better release
+
+**Settings → Requests and searching** can hold new finds for a while (separately for Usenet and torrents) in case something better turns up, prefer one when qualities tie, and skip the wait when the release is already good enough. Searching by hand never waits.
+
+### Anime and daily shows
+
+Shows have an **Episodes are named** setting: by season and episode, by date (daily shows like Taskmaster or talk shows) or counting from 1 (anime). Gawp guesses it from TMDB (Japanese animation, news and talk) and uses it when searching, matching releases, importing and scanning, so `Show - 105.mkv` and `Show 2026-12-04.mkv` land on the right TMDB episode.
+
+### Lists
+
+**Settings → Lists** follows TMDB lists, film collections, Trakt lists and watchlists, and public IMDb lists, every 6 hours. New entries go into Wanted. Remove something that came from a list and it won't be added back (the list page shows these, with "Allow again"). Film pages show the rest of their collection, with a button to get the others and follow it for new ones. Trakt needs a free client ID.
+
+### Notifications
+
+**Settings → Notifications** sends to Discord, ntfy, Pushover, Gotify, Telegram or any webhook (JSON, with an optional secret header). Pick per service: sent to download, ready to watch, failed, stuck, someone asked for something, added from a list, badge unlocked.
+
+### Seeding
+
+Each qBittorrent client can keep seeding imported torrents until a ratio or a number of hours, then remove them and their download files. Your library copy is a hardlink or copy, so it isn't touched.
+
+## Moving from Sonarr and Radarr
+
+**Settings → Import from Sonarr and Radarr**: paste each one's address and API key, check what Gawp found, and import. It copies:
+
+- every show and film, into the library you pick for each root folder, keeping the quality profile and, for shows, exactly which episodes Sonarr is after and its anime/daily setting
+- quality profiles, including custom formats that look at the release name or group (as scores; `-10000` becomes "must not contain") and Sonarr's release profile words
+- the default delay profile, indexers (Sonarr and Radarr hide API keys, so you give Prowlarr's key once) and qBittorrent/SABnzbd clients with their categories and path mappings (re-enter passwords)
+
+Nothing is searched for straight away, and nothing in Sonarr or Radarr is changed. Run it again later and only new things are added. Afterwards, turn off monitoring in Sonarr and Radarr so they don't grab the same things.
 
 ## Downloads and importing
 
@@ -244,6 +278,10 @@ src/
   jellyfin.js  Jellyfin-compatible API for phone and TV apps, plus local discovery
   routes-home.js  home page widgets and the week calendar
   achievements.js  badges, the leaderboard and the activity feed
+  numbering.js daily and anime episode mapping onto TMDB seasons
+  notify.js    Discord, ntfy, Pushover, Gotify, Telegram and webhook messages
+  lists.js     TMDB / Trakt / IMDb lists and collections
+  arr.js       import from Sonarr and Radarr
 web/           single-page UI, no build step
 test/          unit tests, fake TMDB / indexer / download clients, Jellyfin app replay
 ```
@@ -258,6 +296,7 @@ test/          unit tests, fake TMDB / indexer / download clients, Jellyfin app 
 - Dolby Vision profile 5 files (some streaming rips) can't be tone-mapped correctly yet, so colours will look off when converted. Profile 7 and 8 files use their HDR10 layer and are fine.
 - Intel Quick Sync (QSV) isn't used directly. VA-API drives the same hardware on Linux and is more reliable in containers.
 - Picture subtitles (PGS/DVD) are drawn on by converting, which hasn't been tested on real Blu-ray rips yet.
-- Daily shows (`Show 2024-03-15.mkv`) are grouped by year and don't get per-episode details yet.
-- Anime absolute numbering (`Show - 105.mkv`) isn't handled yet.
+- Anime where TMDB's seasons differ from the scene's (some long-runners) can be placed a season out. Fix the episode by hand if so.
+- IMDb lists are read from the public page, so very long lists may only partly come through, and IMDb could change the page at any time.
+- Custom formats that look at anything other than the release name or group (source, resolution, language, size) aren't copied from Sonarr/Radarr; the import says which.
 - Jellyfin apps that need HLS for converted video (older Swiftfin builds with the native player) get a plain MP4 stream instead. Direct play is unaffected. Tested against Findroid's calls and data models; Swiftfin, Infuse and the TV app haven't been tried on real devices yet.

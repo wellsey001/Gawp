@@ -17,7 +17,7 @@ export function registerDownloadRoutes({ route, db, ctx, HttpError }) {
     username: c.username || '', hasPassword: !!c.password, apiKeyHint: c.api_key ? `…${c.api_key.slice(-4)}` : null,
     movieCategory: c.movie_category || '', tvCategory: c.tv_category || '',
     movieLibraryId: c.movie_library_id, tvLibraryId: c.tv_library_id,
-    pathMaps: JSON.parse(c.path_maps || '[]'), importAction: c.import_action, removeAfterImport: !!c.remove_after_import,
+    pathMaps: JSON.parse(c.path_maps || '[]'), importAction: c.import_action, removeAfterImport: !!c.remove_after_import, seedRatio: c.seed_ratio, seedHours: c.seed_minutes != null ? c.seed_minutes / 60 : null,
     enabled: !!c.enabled, health: clientHealth.get(c.id) || null,
   });
 
@@ -46,6 +46,8 @@ export function registerDownloadRoutes({ route, db, ctx, HttpError }) {
       path_maps: JSON.stringify(maps),
       import_action: ['auto', 'hardlink', 'copy', 'move'].includes(body.importAction) ? body.importAction : 'auto',
       remove_after_import: body.removeAfterImport ? 1 : 0,
+      seed_ratio: Number(body.seedRatio) > 0 ? Math.min(100, Number(body.seedRatio)) : null,
+      seed_minutes: Number(body.seedHours) > 0 ? Math.round(Math.min(24 * 365, Number(body.seedHours)) * 60) : null,
       enabled: body.enabled === false ? 0 : 1,
     };
   }
@@ -74,9 +76,9 @@ export function registerDownloadRoutes({ route, db, ctx, HttpError }) {
 
   route('POST', '/api/clients', ({ body }) => {
     const f = clientFields(body);
-    const id = Number(db.prepare(`INSERT INTO download_clients (name, type, url, username, password, api_key, movie_category, tv_category, movie_library_id, tv_library_id, path_maps, import_action, remove_after_import, enabled)
-                                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(f.name, f.type, f.url, f.username, f.password, f.api_key, f.movie_category, f.tv_category, f.movie_library_id, f.tv_library_id, f.path_maps, f.import_action, f.remove_after_import, f.enabled).lastInsertRowid);
+    const id = Number(db.prepare(`INSERT INTO download_clients (name, type, url, username, password, api_key, movie_category, tv_category, movie_library_id, tv_library_id, path_maps, import_action, remove_after_import, seed_ratio, seed_minutes, enabled)
+                                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(f.name, f.type, f.url, f.username, f.password, f.api_key, f.movie_category, f.tv_category, f.movie_library_id, f.tv_library_id, f.path_maps, f.import_action, f.remove_after_import, f.seed_ratio, f.seed_minutes, f.enabled).lastInsertRowid);
     tick(ctx).catch(() => {});
     return clientOut(db.prepare('SELECT * FROM download_clients WHERE id = ?').get(id));
   });
@@ -86,8 +88,8 @@ export function registerDownloadRoutes({ route, db, ctx, HttpError }) {
     if (!existing) throw new HttpError(404, 'Not found');
     const f = clientFields(body, existing);
     db.prepare(`UPDATE download_clients SET name = ?, url = ?, username = ?, password = ?, api_key = ?, movie_category = ?, tv_category = ?, movie_library_id = ?, tv_library_id = ?,
-                path_maps = ?, import_action = ?, remove_after_import = ?, enabled = ? WHERE id = ?`)
-      .run(f.name, f.url, f.username, f.password, f.api_key, f.movie_category, f.tv_category, f.movie_library_id, f.tv_library_id, f.path_maps, f.import_action, f.remove_after_import, f.enabled, existing.id);
+                path_maps = ?, import_action = ?, remove_after_import = ?, seed_ratio = ?, seed_minutes = ?, enabled = ? WHERE id = ?`)
+      .run(f.name, f.url, f.username, f.password, f.api_key, f.movie_category, f.tv_category, f.movie_library_id, f.tv_library_id, f.path_maps, f.import_action, f.remove_after_import, f.seed_ratio, f.seed_minutes, f.enabled, existing.id);
     forgetConnector(existing.id);
     tick(ctx).catch(() => {});
     return clientOut(db.prepare('SELECT * FROM download_clients WHERE id = ?').get(existing.id));

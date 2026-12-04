@@ -174,7 +174,7 @@ export async function wantedItemPage(id, params) {
           <h1>${esc(w.title)}</h1>
           <div class="facts">${w.year ? `<span>${w.year}</span>` : ''}${pill(w.status)}${w.have ? `<span>Have ${esc(w.have)}</span>` : ''}
             ${w.kind === 'movie' && w.releaseDate ? `<span>${w.status === 'unreleased' ? 'Out at home' : 'Released'} ${longDay(w.releaseDate)}</span>` : ''}
-            ${w.summary ? `<span>${w.summary.downloaded} of ${w.summary.aired || w.summary.monitored} episodes</span>` : ''}${w.seriesStatus ? `<span>${esc(w.seriesStatus)}</span>` : ''}</div>
+            ${w.summary ? `<span>${w.summary.downloaded > (w.summary.aired || w.summary.monitored) ? `${w.summary.downloaded} episodes` : `${w.summary.downloaded} of ${w.summary.aired || w.summary.monitored} episodes`}</span>` : ''}${w.seriesStatus ? `<span>${esc(w.seriesStatus)}</span>` : ''}</div>
       ${w.overview ? `<p class="overview">${esc(w.overview)}</p>` : ''}
       <div class="actions">
         ${admin ? `<button class="btn primary" id="auto">${icon('search')}Search now</button>${w.kind === 'movie' ? `<button class="btn" id="find">Pick a release</button>` : ''}` : ''}
@@ -189,7 +189,12 @@ export async function wantedItemPage(id, params) {
       <div class="field"><label for="w-prof">Quality</label><select class="input" id="w-prof">${profiles.map((p) => `<option value="${p.id}" ${p.id === w.profileId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div>
       <div class="field"><label for="w-mon">${w.kind === 'movie' ? 'Watching for it' : 'Get'}</label><select class="input" id="w-mon">${(w.kind === 'movie' ? [['all', 'Yes'], ['none', 'No, just keep it listed']] : Object.entries(MONITOR)).map(([k, v]) => `<option value="${k}" ${k === w.monitor ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
       <div class="field"><label for="w-lib">Library</label><select class="input" id="w-lib">${libs.filter((l) => l.type === (w.kind === 'movie' ? 'movies' : 'tv')).map((l) => `<option value="${l.id}" ${l.id === w.libraryId ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></div>
-    </div></section>` : ''}
+    </div>
+    ${w.kind === 'series' ? `<div class="form-row three" style="margin-top:14px">
+      <div class="field"><label for="w-type">Episodes are named</label><select class="input" id="w-type">${[['standard', 'By season and episode (S01E02)'], ['daily', 'By date (daily shows)'], ['anime', 'Counting from 1 (anime)']].map(([k, l]) => `<option value="${k}" ${k === w.seriesType ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+    </div>` : ''}
+    ${w.pending?.length ? `<div class="banner" style="margin-top:14px">${w.pending.map((p) => `Waiting until ${new Date(p.until).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} in case something better than <b>${esc(p.title)}</b> turns up.`).join('<br>')}</div>` : ''}
+    </section>` : ''}
     ${w.kind === 'series' ? `<section class="w big span-12"><h2 style="margin-bottom:12px">Episodes</h2>
       ${seasons.length > 1 ? `<nav class="season-tabs">${seasons.map((s) => `<a href="#/wanted/${w.id}?season=${s}" ${s === current ? 'aria-current="page"' : ''}>${s === 0 ? 'Specials' : `Season ${s}`}</a>`).join('')}</nav>` : ''}
       ${admin ? `<div class="season-actions"><button class="btn small" id="find-season">${icon('search')}Find a season pack</button>
@@ -210,6 +215,7 @@ export async function wantedItemPage(id, params) {
   app.querySelector('#w-prof').addEventListener('change', (e) => put({ profileId: Number(e.target.value) }));
   app.querySelector('#w-lib').addEventListener('change', (e) => put({ libraryId: Number(e.target.value) }));
   app.querySelector('#w-mon').addEventListener('change', (e) => put({ monitor: e.target.value, applyToEpisodes: true }));
+  app.querySelector('#w-type')?.addEventListener('change', (e) => put({ seriesType: e.target.value }));
   app.querySelector('#auto').addEventListener('click', async (e) => {
     e.currentTarget.disabled = true;
     e.currentTarget.lastChild.textContent = 'Searching…';
@@ -258,7 +264,8 @@ async function releasesDialog(w, { season = null, episode = null }, done) {
       <div class="rel-main"><b class="rel-title">${esc(x.title)}</b>
         <div class="dl-meta">${x.quality ? `<span class="chip">${esc(x.quality)}</span>` : ''}<span>${gb(x.size)}</span>
           ${x.protocol === 'torrent' ? `<span>${x.seeders ?? '?'} seeders</span>` : '<span>Usenet</span>'}<span>${ageOf(x.age)}</span><span>${esc(x.indexer || '')}</span>
-          ${x.preferred ? `<span>${x.preferred > 0 ? '+' : ''}${x.preferred} preferred</span>` : ''}${x.covers?.length > 1 ? `<span>${x.covers.length} episodes</span>` : ''}</div>
+          ${(x.formats || []).map((f) => `<span class="chip">${esc(f)}</span>`).join('')}${x.group ? `<span>${esc(x.group)}</span>` : ''}
+          ${x.preferred ? `<span>Score ${x.preferred > 0 ? '+' : ''}${x.preferred}</span>` : ''}${x.covers?.length > 1 ? `<span>${x.covers.length} episodes</span>` : ''}</div>
         ${x.reasons.length ? `<p class="rel-why">${x.reasons.map(esc).join('. ')}.</p>` : ''}</div>
       <button class="btn ${x.accepted ? 'primary' : 'ghost'} small" data-grab="${x.id}">${x.accepted ? 'Grab' : 'Grab anyway'}</button></li>`).join('')}</ul>`
       : '<p class="muted">No releases found. Indexers can be slow to list new things, so try again later.</p>'}`;
@@ -381,16 +388,26 @@ function profileDialog(p, qualities, done) {
         <div class="field"><label for="q-cut">Good enough at</label><select class="input" id="q-cut"></select></div>
         <div class="field"><label>&nbsp;</label><label class="check"><input type="checkbox" id="q-up" ${p.upgrades ? 'checked' : ''}> Upgrade until it’s good enough</label></div>
       </div>
-      <h3 class="dlg-sub">Words</h3>
+      <h3 class="dlg-sub">Release rules</h3>
+      <p class="small muted">Use plain words, formats (<code>HDR</code>, <code>Dolby Vision</code>, <code>HDR10+</code>, <code>x265</code>, <code>AV1</code>, <code>Atmos</code>, <code>TrueHD</code>, <code>DTS-HD</code>, <code>10bit</code>, <code>IMAX</code>), release groups (<code>group: FLUX</code>) or <code>/regular expressions/</code>.</p>
       <div class="form-row">
         <div class="field"><label for="q-not">Never grab if the name has</label><input class="input" id="q-not" value="${esc(p.mustNotContain || '')}" placeholder="x265, HDR10, Hindi"></div>
         <div class="field"><label for="q-must">Only grab if the name has one of</label><input class="input" id="q-must" value="${esc(p.mustContain || '')}" placeholder="Leave empty for anything"></div>
       </div>
-      <div class="field" style="margin-top:12px"><label for="q-pref">Prefer releases with (one per line, with an optional score)</label><textarea class="input" id="q-pref" rows="3" placeholder="AMZN = 20&#10;PROPER&#10;YIFY = -50">${esc(p.preferred || '')}</textarea></div>
+      <div class="form-row" style="margin-top:12px">
+        <div class="field"><label for="q-pref">Scores (one per line). Higher wins within the same quality.</label><textarea class="input" id="q-pref" rows="5" placeholder="Dolby Vision = 30&#10;HDR = 20&#10;group: FLUX = 15&#10;AMZN = 10&#10;YIFY = -100">${esc(p.preferred || '')}</textarea></div>
+        <div class="field"><label for="q-minscore">Lowest score to grab</label><input class="input" id="q-minscore" type="number" value="${p.minScore ?? ''}" placeholder="Anything">
+          <span class="small muted">Releases that score lower are skipped, so a -100 rule works like “never”.</span></div>
+      </div>
       <h3 class="dlg-sub">Limits</h3>
       <div class="form-row three">
         <div class="field"><label for="q-seed">Minimum seeders</label><input class="input" id="q-seed" type="number" min="0" value="${p.minSeeders ?? 1}"></div>
+        <div class="field"><label for="q-mingb">Smallest film (GB)</label><input class="input" id="q-mingb" type="number" min="0" step="0.5" value="${p.minMovieGb ?? ''}" placeholder="No limit"></div>
         <div class="field"><label for="q-mgb">Biggest film (GB)</label><input class="input" id="q-mgb" type="number" min="0" step="0.5" value="${p.maxMovieGb ?? ''}" placeholder="No limit"></div>
+      </div>
+      <div class="form-row three" style="margin-top:12px">
+        <div></div>
+        <div class="field"><label for="q-minegb">Smallest episode (GB)</label><input class="input" id="q-minegb" type="number" min="0" step="0.1" value="${p.minEpisodeGb ?? ''}" placeholder="No limit"></div>
         <div class="field"><label for="q-egb">Biggest episode (GB)</label><input class="input" id="q-egb" type="number" min="0" step="0.5" value="${p.maxEpisodeGb ?? ''}" placeholder="No limit"></div>
       </div>
       <p class="errors" id="q-err"></p>
@@ -412,7 +429,7 @@ function profileDialog(p, qualities, done) {
     try {
       await api(p.id ? `/profiles/${p.id}` : '/profiles', {
         method: p.id ? 'PUT' : 'POST',
-        body: { name: v('#q-name'), qualities: ticked(), cutoff: v('#q-cut'), upgrades: dialog.querySelector('#q-up').checked, mustNotContain: v('#q-not'), mustContain: v('#q-must'), preferred: v('#q-pref'), minSeeders: Number(v('#q-seed')), maxMovieGb: v('#q-mgb'), maxEpisodeGb: v('#q-egb') },
+        body: { name: v('#q-name'), qualities: ticked(), cutoff: v('#q-cut'), upgrades: dialog.querySelector('#q-up').checked, mustNotContain: v('#q-not'), mustContain: v('#q-must'), preferred: v('#q-pref'), minSeeders: Number(v('#q-seed')), maxMovieGb: v('#q-mgb'), maxEpisodeGb: v('#q-egb'), minMovieGb: v('#q-mingb'), minEpisodeGb: v('#q-minegb'), minScore: v('#q-minscore') },
       });
       dialog.close();
       h.toast('Saved');
@@ -422,6 +439,12 @@ function profileDialog(p, qualities, done) {
 }
 
 // ---------- settings: requests ----------
+
+const delaySel = (id, val) => {
+  const opts = [[0, 'Don’t wait'], [30, '30 minutes'], [60, '1 hour'], [120, '2 hours'], [240, '4 hours'], [480, '8 hours'], [720, '12 hours'], [1440, '1 day']];
+  if (!opts.some(([m]) => m === val)) opts.push([val, `${val} minutes`]);
+  return `<select class="input" id="${id}">${opts.map(([m, l]) => `<option value="${m}" ${m === val ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+};
 
 export async function requestsPanel(el) {
   const { esc, api } = h;
@@ -436,11 +459,20 @@ export async function requestsPanel(el) {
       <div class="field"><label for="r-tl">Shows go into</label>${libSel('r-tl', 'tv', s.defaultTvLibrary)}</div>
     </div>
     <div class="form-row" style="margin-top:14px"><div class="field"><label for="r-rss">Check indexers for new releases every</label><select class="input" id="r-rss">${[[15, '15 minutes'], [30, '30 minutes'], [60, 'Hour'], [120, '2 hours']].map(([m, l]) => `<option value="${m}" ${m === s.rssMinutes ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
+    <h3>Waiting for a better release</h3>
+    <p class="small muted" style="margin:0 0 12px">New releases often get replaced by better ones within hours. Gawp can hold on to what it finds for a while before grabbing it. Searching by hand never waits.</p>
+    <div class="form-row three">
+      <div class="field"><label for="r-du">Wait for Usenet releases</label>${delaySel('r-du', s.delay.usenet)}</div>
+      <div class="field"><label for="r-dt">Wait for torrents</label>${delaySel('r-dt', s.delay.torrent)}</div>
+      <div class="field"><label for="r-pp">When both have the same quality, prefer</label><select class="input" id="r-pp">${[['either', 'Either'], ['usenet', 'Usenet'], ['torrent', 'Torrents']].map(([k, l]) => `<option value="${k}" ${k === s.delay.prefer ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+    </div>
+    <label class="check" style="margin-top:12px"><input type="checkbox" id="r-bypass" ${s.delay.bypass ? 'checked' : ''}> Don’t wait if it’s already “good enough” quality</label>
     <div class="form-actions"><button class="btn primary" id="r-save">Save</button></div>`;
   el.querySelector('#r-save').addEventListener('click', async () => {
     const v = (id) => el.querySelector(id).value;
     try {
-      await api('/wanted-settings', { method: 'PUT', body: { membersCanRequest: el.querySelector('#r-members').checked, defaultProfile: v('#r-prof'), defaultMoviesLibrary: v('#r-ml'), defaultTvLibrary: v('#r-tl'), rssMinutes: Number(v('#r-rss')) } });
+      await api('/wanted-settings', { method: 'PUT', body: { membersCanRequest: el.querySelector('#r-members').checked, defaultProfile: v('#r-prof'), defaultMoviesLibrary: v('#r-ml'), defaultTvLibrary: v('#r-tl'), rssMinutes: Number(v('#r-rss')),
+        delay: { usenet: Number(v('#r-du')), torrent: Number(v('#r-dt')), prefer: v('#r-pp'), bypass: el.querySelector('#r-bypass').checked } } });
       h.toast('Saved');
     } catch (err) { h.toast(err.message, true); }
   });

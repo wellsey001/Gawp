@@ -179,6 +179,7 @@ export function parseEpisode(filePath, libraryRoot = '') {
   let airDate = null;
   let titleEnd = -1;
   let hit = false;
+  let absolute = null; // anime-style numbering with no season: "Show - 105"
   let m;
 
   // S01E02, S01E02E03, S01E02-E03, S01E02-03, s1e2
@@ -212,9 +213,16 @@ export function parseEpisode(filePath, libraryRoot = '') {
     airDate = `${m[1]}-${m[2]}-${m[3]}`;
     hit = true;
     titleEnd = m.index;
+  } else if ((m = base.match(/^(?:\[[^\]]*\][ ._]*)?(.+?)[ ._]+-[ ._]+(\d{2,4})(?:v\d)?(?=[ ._]*(?:\[|\(|-|$|[ ._](?:\d{3,4}p|END|FINAL)\b))/i)) && !/^(19|20)\d{2}$/.test(m[2])) {
+    // Anime: "[SubsPlease] Show - 105 (1080p) [ABCD1234]", "Show - 05v2 [1080p]"
+    episodes = [Number(m[2])];
+    absolute = Number(m[2]);
+    hit = true;
+    titleEnd = m.index + m[0].slice(0, m[0].lastIndexOf(m[2])).replace(/[ ._]+-[ ._]+$/, '').length;
   } else if ((m = base.match(/(?:^|[ ._-])(?:ep?|episode)[ ._-]?(\d{1,4})\b/i))) {
     // "Episode 05", "E05", "Ep 5" — season from folder
     episodes = [Number(m[1])];
+    absolute = Number(m[1]);
     hit = true;
     titleEnd = m.index;
   } else if ((m = base.match(/^(\d{1,3})(?:[ ._-]|$)/)) && folders.length) {
@@ -247,7 +255,7 @@ export function parseEpisode(filePath, libraryRoot = '') {
     const stop = after.search(STOP_TOKENS);
     const raw = (stop >= 0 ? after.slice(0, stop) : after).replace(/^[\s._-]+/, '');
     const cleaned = cleanTitle(raw);
-    if (cleaned && !/^\d+$/.test(cleaned)) episodeTitle = cleaned;
+    if (cleaned && !/^\d+$/.test(cleaned) && !(absolute != null && /^\d/.test(cleaned))) episodeTitle = cleaned;
   }
 
   return {
@@ -258,6 +266,7 @@ export function parseEpisode(filePath, libraryRoot = '') {
     ids: { ...extractIds(folders[0] || ''), ...extractIds(base) },
     season,
     episodes,
+    absolute,
     airDate,
     episodeTitle,
     quality: parseQuality(base),

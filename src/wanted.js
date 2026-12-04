@@ -5,7 +5,9 @@ import { Indexer, IndexerError, resolveTorrent } from './indexers.js';
 import { evaluate, rankReleases, profileFromRow, qualityKey, rank, normTitle, QUALITIES } from './quality.js';
 import { CLIENT_TYPES } from './clients.js';
 import { connectorFor, tick, hooks } from './downloads.js';
+import { notify } from './notify.js';
 import { parseQuality } from './parser.js';
+import { mapsFromWanted } from './numbering.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const addDays = (d, n) => new Date(Date.parse(d) + n * 86400_000).toISOString().slice(0, 10);
@@ -39,7 +41,7 @@ function defaultProfile(db) {
   return (set && db.prepare('SELECT id FROM quality_profiles WHERE id = ?').get(set)?.id) || db.prepare('SELECT id FROM quality_profiles ORDER BY id').get()?.id || null;
 }
 
-export async function addWanted(ctx, { kind, tmdbId, libraryId, profileId, monitor, userId, search = true }) {
+export async function addWanted(ctx, { kind, tmdbId, libraryId, profileId, monitor, userId, search = true, seriesType = null, listId = null }) {
   const { db } = ctx;
   const existing = db.prepare('SELECT id FROM wanted WHERE kind = ? AND tmdb_id = ?').get(kind, tmdbId);
   if (existing) return existing.id;
@@ -66,8 +68,14 @@ export async function addWanted(ctx, { kind, tmdbId, libraryId, profileId, monit
       .run(d.id, d.external_ids?.imdb_id || null, d.external_ids?.tvdb_id || null, d.name, d.original_name !== d.name ? d.original_name : null,
         d.first_air_date ? Number(d.first_air_date.slice(0, 4)) : null, d.overview || null, d.poster_path || null, d.backdrop_path || null,
         lib, profile, mon, d.status || null, userId || null).lastInsertRowid);
+    // Anime is usually numbered from 1 straight through; TMDB marks it with the Animation genre and a Japanese origin
+    const type = ['standard', 'daily', 'anime'].includes(seriesType) ? seriesType
+      : (d.genres || []).some((g) => g.id === 16) && (d.origin_country || []).includes('JP') ? 'anime'
+        : (d.genres || []).some((g) => g.id === 10763 || g.id === 10767) ? 'daily' : 'standard';
+    db.prepare('UPDATE wanted SET series_type = ? WHERE id = ?').run(type, id);
     await refreshEpisodes(ctx, db.prepare('SELECT * FROM wanted WHERE id = ?').get(id), d, true);
   }
+  if (listId) db.prepare('UPDATE wanted SET list_id = ? WHERE id = ?').run(listId, id);
   if (search) searchWanted(ctx, id).catch((e) => ctx.log(`Search after adding failed: ${e.message}`));
   return id;
 }
@@ -231,14 +239,21 @@ export async function findReleases(ctx, wantedId, { season = null, episode = nul
   if (w.kind === 'movie') {
     const { results, errors } = await askAll(db, (ix) => ix.searchMovie({ title: w.title, year: w.year, imdbId: w.imdb_id, tmdbId: w.tmdb_id }));
     const target = { kind: 'movie', titles: titlesOf(w), year: w.year, tmdbId: w.tmdb_id, imdbId: w.imdb_id };
-    return { releases: rankReleases(results.map((r) => evaluate(r, target, st.profile, { existingRank: st.haveRank, blocklist }))), errors };
+    return { releases: rankReleases(results.map((r) => evaluate(r, target, st.profile, { existingRank: st.haveRank, blocklist })), { preferProtocol: preferOf(db) }), errors };
   }
   const eps = st.episodes.filter((e) => e.season === Number(season) && (episode == null || e.episode === Number(episode)));
-  const { results, errors } = await askAll(db, (ix) => ix.searchEpisode({ title: w.title, tvdbId: w.tvdb_id, tmdbId: w.tmdb_id, season: Number(season), episode: episode == null ? null : Number(episode) }));
+  const maps = mapsFromWanted(st.episodes);
+  const type = w.series_type || 'standard';
+  const one = episode != null ? eps[0] : null;
+  const { results, errors } = await askAll(db, (ix) => ix.searchEpisode({
+    title: w.title, tvdbId: w.tvdb_id, tmdbId: w.tmdb_id, season: Number(season), episode: episode == null ? null : Number(episode),
+    airDate: type === 'daily' && one?.air_date ? one.air_date : null,
+    absolute: type === 'anime' && one ? maps.toAbsolute.get(`${one.season}x${one.episode}`) : null,
+  }));
   const wantedEps = episode == null ? eps.filter((e) => e.status === 'missing' || e.status === 'upgrade').map((e) => e.episode) : [Number(episode)];
-  const target = { kind: episode == null ? 'season' : 'episode', titles: titlesOf(w), season: Number(season), episodes: wantedEps.length ? wantedEps : eps.map((e) => e.episode), tvdbId: w.tvdb_id };
+  const target = { kind: episode == null ? 'season' : 'episode', titles: titlesOf(w), season: Number(season), episodes: wantedEps.length ? wantedEps : eps.map((e) => e.episode), tvdbId: w.tvdb_id, seriesType: type, absolute: maps.absolute, dates: maps.dates };
   const existingRank = episode != null ? (eps[0]?.haveRank ?? -1) : Math.min(...eps.map((e) => e.haveRank), 99);
-  return { releases: rankReleases(results.map((r) => evaluate(r, target, st.profile, { existingRank: existingRank === 99 ? -1 : existingRank, blocklist }))), errors };
+  return { releases: rankReleases(results.map((r) => evaluate(r, target, st.profile, { existingRank: existingRank === 99 ? -1 : existingRank, blocklist })), { preferProtocol: preferOf(db) }), errors };
 }
 
 /** Automatic search: grab the best acceptable release for whatever's missing. */
@@ -252,9 +267,9 @@ export async function searchWanted(ctx, wantedId, { episodeIds = null } = {}) {
   if (w.kind === 'movie') {
     if (!['missing', 'upgrade'].includes(st.status)) return { grabbed, note: st.status };
     const { releases } = await findReleases(ctx, w.id);
-    const best = releases.find((r) => r.accepted);
-    if (best) { await grab(ctx, best, { wantedId: w.id }); grabbed++; }
-    return { grabbed };
+    const r = await offer(ctx, releases, { wantedId: w.id, profile: st.profile });
+    if (r === 'grabbed') grabbed++;
+    return { grabbed, ...(r === 'pending' ? { note: 'pending' } : {}) };
   }
   let todo = st.episodes.filter((e) => (e.status === 'missing' || e.status === 'upgrade') && (episodeIds ? episodeIds.includes(e.id) : e.monitored));
   const bySeason = new Map();
@@ -266,8 +281,7 @@ export async function searchWanted(ctx, wantedId, { episodeIds = null } = {}) {
       const { releases } = await findReleases(ctx, w.id, { season });
       const pack = releases.find((r) => r.accepted && r.covers?.length > 1);
       if (pack) {
-        await grab(ctx, pack, { wantedId: w.id, episodeKeys: eps.map((e) => [season, e.episode]) });
-        grabbed++;
+        if (await offer(ctx, [pack], { wantedId: w.id, episodeKeys: eps.map((e) => [season, e.episode]), profile: st.profile }) === 'grabbed') grabbed++;
         todo = todo.filter((e) => e.season !== season);
         continue;
       }
@@ -278,13 +292,70 @@ export async function searchWanted(ctx, wantedId, { episodeIds = null } = {}) {
       const best = releases.find((r) => r.accepted);
       if (best) {
         const keys = (best.covers || [e.episode]).filter((n) => eps.some((x) => x.episode === n)).map((n) => [season, n]);
-        await grab(ctx, best, { wantedId: w.id, episodeKeys: keys.length ? keys : [[season, e.episode]] });
-        grabbed++;
+        if (await offer(ctx, [best], { wantedId: w.id, episodeKeys: keys.length ? keys : [[season, e.episode]], profile: st.profile }) === 'grabbed') grabbed++;
       }
     }
   }
   if (grabbed) log(`Search for "${w.title}" grabbed ${grabbed} release${grabbed === 1 ? '' : 's'}`);
   return { grabbed };
+}
+
+// ---------- delay profiles: give a better release a chance to turn up ----------
+
+export function delaySettings(db) {
+  return {
+    usenet: Math.max(0, Number(getSetting(db, 'delay_usenet', 0)) || 0),
+    torrent: Math.max(0, Number(getSetting(db, 'delay_torrent', 0)) || 0),
+    prefer: getSetting(db, 'prefer_protocol', 'either'),
+    bypass: getSetting(db, 'delay_bypass', true) !== false,
+  };
+}
+export const preferOf = (db) => { const p = delaySettings(db).prefer; return p === 'usenet' || p === 'torrent' ? p : null; };
+
+/**
+ * Grab the best release now, or hold it for the delay. Returns 'grabbed', 'pending' or null.
+ * `releases` must already be ranked; only accepted ones count.
+ */
+export async function offer(ctx, releases, { wantedId, episodeKeys = null, profile }) {
+  const { db, log } = ctx;
+  const best = releases.find((r) => r.accepted);
+  if (!best) return null;
+  const d = delaySettings(db);
+  const wait = d[best.protocol] || 0;
+  const published = Date.parse(best.publishedAt || '') || Date.now();
+  const readyAt = published + wait * 60_000;
+  const atCutoff = profile && best.rank >= rank(profile.cutoff);
+  const keyStr = episodeKeys ? JSON.stringify(episodeKeys) : null;
+  if (wait && readyAt > Date.now() && !(d.bypass && atCutoff)) {
+    const existing = db.prepare('SELECT * FROM pending_releases WHERE wanted_id = ? AND COALESCE(episode_keys, \'\') = ?').get(wantedId, keyStr || '');
+    if (existing) {
+      const old = JSON.parse(existing.release);
+      if (rankReleases([old, best], { preferProtocol: preferOf(db) })[0] === old) return 'pending';
+      db.prepare('DELETE FROM pending_releases WHERE id = ?').run(existing.id);
+    }
+    db.prepare('INSERT INTO pending_releases (wanted_id, episode_keys, title, release, available_at) VALUES (?, ?, ?, ?, ?)')
+      .run(wantedId, keyStr, best.title, JSON.stringify(best), new Date(Math.max(readyAt, Date.now())).toISOString());
+    log(`Holding "${best.title}" until ${new Date(readyAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} in case something better turns up`);
+    return 'pending';
+  }
+  await grab(ctx, best, { wantedId, episodeKeys });
+  return 'grabbed';
+}
+
+/** Grab held releases whose wait is over (if they're still needed). */
+export async function processPending(ctx) {
+  const { db, log } = ctx;
+  for (const p of db.prepare("SELECT * FROM pending_releases WHERE available_at <= ?").all(new Date().toISOString())) {
+    db.prepare('DELETE FROM pending_releases WHERE id = ?').run(p.id);
+    const w = db.prepare('SELECT * FROM wanted WHERE id = ?').get(p.wanted_id);
+    if (!w) continue;
+    const st = wantedStatus(db, w, { withEpisodes: w.kind === 'series' });
+    const keys = p.episode_keys ? JSON.parse(p.episode_keys) : null;
+    const stillNeeded = w.kind === 'movie' ? ['missing', 'upgrade'].includes(st.status)
+      : keys.some(([s, e]) => st.episodes.some((x) => x.season === s && x.episode === e && (x.status === 'missing' || x.status === 'upgrade')));
+    if (!stillNeeded) continue;
+    try { await grab(ctx, JSON.parse(p.release), { wantedId: w.id, episodeKeys: keys }); } catch (err) { log(`Couldn't grab held release "${p.title}": ${err.message}`); }
+  }
 }
 
 // ---------- grabbing ----------
@@ -325,7 +396,13 @@ export async function grab(ctx, release, { wantedId, episodeKeys = null, userId 
                 ON CONFLICT(client_id, remote_id) DO UPDATE SET grab_id = excluded.grab_id, kind = excluded.kind, library_id = excluded.library_id`)
       .run(client.id, remoteId, release.title, category, w.kind === 'movie' ? 'movie' : 'episode', w.library_id, release.size || null, release.protocol === 'torrent' ? 1 : 0, g);
   }
+  // A held release for the same thing is no longer needed
+  for (const p of db.prepare('SELECT * FROM pending_releases WHERE wanted_id = ?').all(w.id)) {
+    const pk = p.episode_keys ? JSON.parse(p.episode_keys) : null;
+    if (!pk || !episodeKeys || pk.some(([s, e]) => episodeKeys.some(([s2, e2]) => s === s2 && e === e2))) db.prepare('DELETE FROM pending_releases WHERE id = ?').run(p.id);
+  }
   log(`Grabbed "${release.title}" for ${w.title} via ${client.name}`);
+  notify(ctx, 'grabbed', { title: w.title, kind: w.kind, release: release.title, quality: release.quality, episodes: episodeKeys, client: client.name, wantedId: w.id });
   setTimeout(() => tick(ctx).catch(() => {}), 3000);
   return { grabId: g, client: client.name };
 }
@@ -339,6 +416,8 @@ hooks.onFailed = (ctx, d) => {
   db.prepare("UPDATE grabs SET status = 'failed', message = ? WHERE id = ?").run(d.error || 'Download failed', g.id);
   db.prepare('INSERT INTO blocklist (wanted_id, release_title, guid, reason) VALUES (?, ?, ?, ?)').run(g.wanted_id, g.release_title, g.guid, d.error || 'Download failed');
   log(`"${g.release_title}" failed; blocklisted it and searching again`);
+  const fw = db.prepare('SELECT title, kind FROM wanted WHERE id = ?').get(g.wanted_id);
+  notify(ctx, 'failed', { title: fw?.title || g.release_title, kind: fw?.kind, release: g.release_title, reason: d.error || 'Download failed', wantedId: g.wanted_id });
   const eps = g.episode_keys ? JSON.parse(g.episode_keys) : null;
   const ids = eps ? db.prepare(`SELECT id, season, episode FROM wanted_episodes WHERE wanted_id = ?`).all(g.wanted_id).filter((e) => eps.some(([s, n]) => s === e.season && n === e.episode)).map((e) => e.id) : null;
   setTimeout(() => searchWanted(ctx, g.wanted_id, { episodeIds: ids }).catch((e) => log(`Re-search failed: ${e.message}`)), 5000);
@@ -346,6 +425,10 @@ hooks.onFailed = (ctx, d) => {
 hooks.onImported = (ctx, d, ok, message) => {
   if (!d.grab_id) return;
   ctx.db.prepare('UPDATE grabs SET status = ?, message = ? WHERE id = ?').run(ok ? 'imported' : 'failed', message || null, d.grab_id);
+  if (ok) {
+    const g = ctx.db.prepare('SELECT g.*, w.title, w.kind FROM grabs g JOIN wanted w ON w.id = g.wanted_id WHERE g.id = ?').get(d.grab_id);
+    if (g) notify(ctx, 'ready', { title: g.title, kind: g.kind, release: g.release_title, quality: g.quality, episodes: g.episode_keys ? JSON.parse(g.episode_keys) : null, wantedId: g.wanted_id });
+  }
 };
 hooks.tmdbFor = (ctx, d) => {
   if (!d.grab_id) return null;
@@ -376,22 +459,23 @@ export async function rssSync(ctx) {
             if (!['missing', 'upgrade'].includes(st.status)) continue;
             const ev = evaluate(r, { kind: 'movie', titles: titlesOf(w), year: w.year, tmdbId: w.tmdb_id, imdbId: w.imdb_id }, st.profile, { existingRank: st.haveRank, blocklist });
             const key = `m${w.id}`;
-            if (ev.accepted && (!best.has(key) || rankReleases([ev, best.get(key).ev])[0] === ev)) best.set(key, { ev, w });
+            if (ev.accepted && (!best.has(key) || rankReleases([ev, best.get(key).ev], { preferProtocol: preferOf(db) })[0] === ev)) best.set(key, { ev, w, profile: st.profile });
           } else {
             const open = st.episodes.filter((e) => e.status === 'missing' || e.status === 'upgrade');
             for (const s of new Set(open.map((e) => e.season))) {
               const eps = open.filter((e) => e.season === s);
-              const ev = evaluate(r, { kind: 'episode', titles: titlesOf(w), season: s, episodes: eps.map((e) => e.episode), tvdbId: w.tvdb_id }, st.profile, { existingRank: Math.min(...eps.map((e) => e.haveRank)), blocklist });
+              const maps = mapsFromWanted(st.episodes);
+              const ev = evaluate(r, { kind: 'episode', titles: titlesOf(w), season: s, episodes: eps.map((e) => e.episode), tvdbId: w.tvdb_id, seriesType: w.series_type, absolute: maps.absolute, dates: maps.dates }, st.profile, { existingRank: Math.min(...eps.map((e) => e.haveRank)), blocklist });
               if (!ev.accepted) continue;
               const key = `s${w.id}x${s}x${ev.covers.join('-')}`;
-              if (!best.has(key) || rankReleases([ev, best.get(key).ev])[0] === ev) best.set(key, { ev, w, keys: ev.covers.map((n) => [s, n]) });
+              if (!best.has(key) || rankReleases([ev, best.get(key).ev], { preferProtocol: preferOf(db) })[0] === ev) best.set(key, { ev, w, keys: ev.covers.map((n) => [s, n]), profile: st.profile });
             }
           }
         }
       }
     }
-    for (const { ev, w, keys } of best.values()) {
-      try { await grab(ctx, ev, { wantedId: w.id, episodeKeys: keys || null }); grabbed++; } catch (err) { log(`RSS grab failed: ${err.message}`); }
+    for (const { ev, w, keys, profile } of best.values()) {
+      try { if (await offer(ctx, [ev], { wantedId: w.id, episodeKeys: keys || null, profile }) === 'grabbed') grabbed++; } catch (err) { log(`RSS grab failed: ${err.message}`); }
     }
   }
   if (grabbed) log(`RSS sync grabbed ${grabbed} release${grabbed === 1 ? '' : 's'}`);
@@ -409,6 +493,7 @@ export function startWanted(ctx) {
   const { db, log } = ctx;
   const rssMins = Math.max(10, Number(process.env.GAWP_RSS_MINUTES || getSetting(db, 'rss_minutes', 30)));
   timers = [
+    setInterval(() => processPending(ctx).catch((e) => log(`Held releases: ${e.message}`)), 60_000),
     setInterval(() => guarded(() => rssSync(ctx)).catch((e) => log(`RSS sync failed: ${e.message}`)), rssMins * 60_000),
     // Every 6 hours, search for a handful of missing things (oldest-searched first).
     setInterval(() => guarded(async () => {

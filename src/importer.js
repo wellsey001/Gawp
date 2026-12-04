@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { isVideoFile, isExtra, parseMovie, parseEpisode, parseQuality, splitTitleYear, extractIds, cleanTitle } from './parser.js';
+import { episodeList, byAbsolute, byDate } from './numbering.js';
 import { pickBest, TmdbError } from './tmdb.js';
 import { tmdbClient } from './metadata.js';
 import { getSetting } from './db.js';
@@ -281,13 +282,32 @@ async function planEpisode(ctx, tmdb, naming, cand, { hint, target }) {
   cand.quality = quality;
   cand.score = qualityScore(quality, probe.error ? null : probe);
 
-  if (!episodes.length || season === null) {
+  if ((!episodes.length || season === null) && !p.airDate) {
     cand.decision = 'skip';
     cand.reason = 'Couldn’t work out the season and episode from the name.';
     cand.title = seriesTitle;
     return;
   }
   const show = cand.tmdbId ? await lookupSeries(tmdb, '', null, { tmdb: cand.tmdbId }) : await lookupSeries(tmdb, seriesTitle, seriesYear, ids);
+  // Daily shows (named by date) and anime (numbered 1 to 1000-odd) need TMDB's episode list to place them.
+  if (show && !marker && (p.airDate || p.absolute != null)) {
+    const list = await episodeList(tmdb, show.id).catch(() => []);
+    const type = db.prepare("SELECT series_type FROM wanted WHERE kind = 'series' AND tmdb_id = ?").get(show.id)?.series_type;
+    if (p.airDate) {
+      const hits = byDate(list, p.airDate);
+      if (hits.length === 1) { season = hits[0].season; episodes = [hits[0].episode]; }
+    } else {
+      const inSeason = list.some((e) => e.season === season && e.episode === episodes[0]);
+      const hit = byAbsolute(list, p.absolute);
+      if (hit && (type === 'anime' || !inSeason)) { season = hit.season; episodes = [hit.episode]; }
+    }
+  }
+  if (!episodes.length || season === null) {
+    cand.decision = 'skip';
+    cand.reason = p.airDate ? `Couldn’t find an episode that aired on ${p.airDate}.` : 'Couldn’t work out the season and episode from the name.';
+    cand.title = show?.name || seriesTitle;
+    return;
+  }
   const titles = show ? await episodeTitles(tmdb, show, season, episodes) : episodes.map(() => null);
   cand.title = show?.name || seriesTitle;
   cand.year = show?.first_air_date ? Number(show.first_air_date.slice(0, 4)) : seriesYear;

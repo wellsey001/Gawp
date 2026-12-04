@@ -5,6 +5,7 @@ import { setup as setupAccount, authScreen, accountPanel, usersPanel, signOut } 
 import { setup as setupActivity, activityPage, stopActivity, playbackPanel } from './activity.js';
 import { setup as setupApps, appsPanel } from './apps.js';
 import { setup as setupFun, leaderboardPage, achievementsPage, homeBoard, checkUnlocks, leaderboardToggle, trophyIcon } from './fun.js';
+import { setup as setupConnect, notificationsPanel, listsPanel, importArrPanel } from './connect.js';
 import { setup as setupWanted, discoverPage, wantedPage, wantedItemPage, indexersPanel, profilesPanel, requestsPanel } from './wanted.js';
 const app = document.getElementById('app');
 const nav = document.getElementById('nav');
@@ -50,6 +51,9 @@ const ICONS = {
   up: '<path d="M12 19V5M5 12l7-7 7 7"/>',
   refresh: '<path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
+  bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15Z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
+  import: '<path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
   download: '<path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14"/>',
   play: '<path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z" fill="currentColor" stroke="none"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
@@ -425,6 +429,31 @@ const subLabel = (s) => `${langName(s.language)}${s.forced ? ', forced only' : '
 /** Spread a row of blocks across the 12 columns. */
 const spans = (n) => ({ 1: ['span-12'], 2: ['span-7', 'span-5'], 3: ['span-5', 'span-4', 'span-3'] }[n] || []);
 
+/** "Part of the Star Wars Collection": what we have, what's coming, and a button to get the rest. */
+async function collectionWidget(item) {
+  const c = await api(`/collections/for/${item.ids.tmdb}`);
+  const slot = app.querySelector('#collection-slot');
+  if (!c || !slot || c.parts.length < 2) return;
+  const admin = me.role === 'admin';
+  const missing = c.parts.filter((p) => !p.have && !p.wanted);
+  slot.outerHTML = `<section class="w span-12 coll-w" aria-label="${esc(c.name)}">
+    <div class="coll-head"><h2>${esc(c.name)}</h2>
+      ${admin && (missing.length || !c.following) ? `<button class="btn primary small" id="coll-get">${missing.length ? `Get the other ${missing.length}` : 'Follow for new films'}</button>` : ''}
+      ${c.following ? '<span class="muted small">New films in it are added automatically</span>' : ''}</div>
+    <ol class="coll-row">${c.parts.map((p) => `<li class="${p.tmdbId === item.ids.tmdb ? 'this' : ''}">
+      <img src="${p.poster ? `/images/tmdb/w185${p.poster}` : ''}" alt="" loading="lazy">
+      <b>${esc(p.title)}</b><span class="muted small">${p.year}${p.tmdbId === item.ids.tmdb ? ', this one' : p.have ? ', in your library' : p.wanted ? (p.released ? ', wanted' : ', coming') : !p.released ? ', not out yet' : ''}</span></li>`).join('')}</ol>
+  </section>`;
+  app.querySelector('#coll-get')?.addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const r = await api('/lists', { method: 'POST', body: { type: 'tmdb_collection', source: String(c.id), name: c.name, libraryId: item.libraryId } });
+      toast(r.result?.added ? `Added ${r.result.added} to Wanted` : 'Following the collection');
+      collectionWidget(item).catch(() => {});
+    } catch (err) { toast(err.message, true); e.currentTarget.disabled = false; }
+  });
+}
+
 async function itemPage(id, params) {
   const item = await api(`/items/${id}`);
   if (item.type === 'season') { location.replace(`#/item/${item.seriesId}?season=${item.seasonNumber}`); return; }
@@ -493,9 +522,11 @@ async function itemPage(id, params) {
     <div class="widgets">
       ${head}${watchWith}
       ${row2.map((f, i) => f(sp[i])).join('')}
+      <div id="collection-slot" class="span-12" hidden></div>
       ${item.files?.length ? `<section class="w span-12"><details><summary style="cursor:pointer;font-weight:800;font-size:16px">Technical details</summary><div style="margin-top:12px">${filesSection(item.files)}</div></details></section>` : ''}
     </div>
   </div>`;
+  if (item.type === 'movie' && item.ids?.tmdb) collectionWidget(item).catch(() => {});
 
   // Version / sound / subtitles: fill the lists for the chosen file, and carry the choices to the player
   if (file) {
@@ -732,7 +763,8 @@ function folderPicker(start) {
 
 const SETTINGS = [
   { group: 'Library', items: [['libraries', 'Libraries', 'folder', true], ['metadata', 'Artwork and details', 'image', true]] },
-  { group: 'Getting things', items: [['clients', 'Download clients', 'download', true], ['indexers', 'Indexers', 'search', true], ['quality', 'Quality', 'star', true], ['requests', 'Requests and searching', 'wanted', true], ['naming', 'Naming and importing', 'file', true]] },
+  { group: 'Getting things', items: [['clients', 'Download clients', 'download', true], ['indexers', 'Indexers', 'search', true], ['quality', 'Quality', 'star', true], ['requests', 'Requests and searching', 'wanted', true], ['lists', 'Lists', 'list', true], ['naming', 'Naming and importing', 'file', true], ['import-arr', 'Import from Sonarr and Radarr', 'import', true]] },
+  { group: 'Keeping in touch', items: [['notifications', 'Notifications', 'bell', true]] },
   { group: 'Watching', items: [['playback', 'Playback', 'play', true], ['apps', 'Phone and TV apps', 'phone', false]] },
   { group: 'People', items: [['people', 'People', 'people', true], ['account', 'Your account', 'person', false]] },
 ];
@@ -772,6 +804,9 @@ async function settingsPage(section, params) {
     case 'quality': { const el = panel(); return profilesPanel(el).catch(fail(el)); }
     case 'requests': { const el = panel(); return requestsPanel(el).catch(fail(el)); }
     case 'naming': { const el = panel(); return namingPanel(el).catch(fail(el)); }
+    case 'lists': { const el = panel(); return listsPanel(el).catch(fail(el)); }
+    case 'import-arr': { const el = panel(); return importArrPanel(el).catch(fail(el)); }
+    case 'notifications': { const el = panel(); return notificationsPanel(el).catch(fail(el)); }
     case 'playback': { const el = panel(); return playbackPanel(el).catch(fail(el)); }
     case 'apps': { const el = panel(); return appsPanel(el, me).catch(fail(el)); }
     case 'people': { const el = panel(); return usersPanel(el, me).catch(fail(el)); }
@@ -912,7 +947,7 @@ async function router({ quiet = false } = {}) {
     else if (pathPart === '/search') await searchPage(params);
     else if (pathPart === '/leaderboard') await leaderboardPage(params);
     else if (pathPart === '/achievements') await achievementsPage(params);
-    else if ((m = pathPart.match(/^\/settings(?:\/([a-z]+))?$/))) await settingsPage(m[1], params);
+    else if ((m = pathPart.match(/^\/settings(?:\/([a-z-]+))?$/))) await settingsPage(m[1], params);
     else if (pathPart === '/downloads') await downloadsPage();
     else if (pathPart === '/discover') await discoverPage(params);
     else if (pathPart === '/activity') await activityPage();
@@ -947,6 +982,7 @@ window.addEventListener('gawp:signedout', () => { if (me) location.reload(); });
   setupAccount(helpers);
   setupDownloads(helpers);
   setupWanted(helpers);
+  setupConnect(helpers);
   setupActivity(helpers);
   setupApps(helpers);
   setupFun(helpers);

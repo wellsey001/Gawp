@@ -409,8 +409,14 @@ function clientDialog(type, c, done) {
         <div class="field"><label for="c-act">Get files into the library by</label><select class="input" id="c-act">
           ${[['auto', qbit ? 'Hardlinking (recommended for torrents)' : 'Moving (recommended for Usenet)'], ['hardlink', 'Hardlinking, falling back to copying'], ['copy', 'Copying'], ['move', 'Moving']]
             .map(([v, l]) => `<option value="${v}" ${(c?.importAction || 'auto') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-        <div class="field"><label>&nbsp;</label><label class="check"><input type="checkbox" id="c-rm" ${c?.removeAfterImport ?? !qbit ? 'checked' : ''}> ${qbit ? 'Remove the torrent once imported (stops seeding)' : 'Clear it from SABnzbd’s history once imported'}</label></div>
+        <div class="field"><label>&nbsp;</label><label class="check"><input type="checkbox" id="c-rm" ${c?.removeAfterImport ?? !qbit ? 'checked' : ''}> ${qbit ? 'Remove the torrent as soon as it’s imported (stops seeding)' : 'Clear it from SABnzbd’s history once imported'}</label></div>
       </div>
+      ${qbit ? `<h3 class="dlg-sub">Seeding</h3>
+      <p class="small">Once a torrent is imported, keep seeding until either of these is reached, then remove it and its download files. Your library copy isn’t touched.</p>
+      <div class="form-row">
+        <div class="field"><label for="c-ratio">Seed until ratio</label><input class="input" id="c-ratio" type="number" min="0" step="0.1" value="${c?.seedRatio ?? ''}" placeholder="No limit"></div>
+        <div class="field"><label for="c-hours">Or for this many hours</label><input class="input" id="c-hours" type="number" min="0" step="1" value="${c?.seedHours ?? ''}" placeholder="No limit"></div>
+      </div>` : ''}
       <div class="test-result" id="c-test"></div>
     </div>
     <div class="dlg-foot"><button class="btn" value="cancel">Cancel</button><button class="btn" type="button" id="c-try">Test</button><button class="btn primary" type="button" id="c-save">Save</button></div>
@@ -445,7 +451,7 @@ function clientDialog(type, c, done) {
       movieCategory: v('#c-mcat'), tvCategory: v('#c-tcat'),
       movieLibraryId: Number(v('#c-mlib')) || null, tvLibraryId: Number(v('#c-tlib')) || null,
       pathMaps: [...dialog.querySelectorAll('.map-row')].map((r) => ({ remote: r.querySelector('[data-remote]').value.trim(), local: r.querySelector('[data-local]').value.trim() })),
-      importAction: v('#c-act'), removeAfterImport: dialog.querySelector('#c-rm').checked,
+      importAction: v('#c-act'), removeAfterImport: dialog.querySelector('#c-rm').checked, seedRatio: v('#c-ratio'), seedHours: v('#c-hours'),
     };
   }
   const out = dialog.querySelector('#c-test');

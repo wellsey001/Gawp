@@ -750,3 +750,28 @@ dialog:has(.releases-dlg) { width: min(900px, calc(100vw - 32px)); max-height: m
   .sn-head, .sn-version { display: none; }
   .settings-nav a { white-space: nowrap; padding: 8px 12px; }
 }
+
+/* ---------- lists, notifications, Sonarr/Radarr import ---------- */
+.check-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 18px; margin-top: 10px; }
+.plain-list { list-style: none; margin: 0 0 6px; padding: 0; }
+.plain-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.plain-list li:first-child { border-top: 0; }
+#l-found { list-style: none; margin: 10px 0 0; padding: 0; gap: 6px; }
+#l-found .pick { width: 100%; text-align: left; padding: 10px 14px; border-radius: var(--r-small); border: 1.5px solid var(--line); background: var(--surface, #fff); font: inherit; font-weight: 600; color: var(--navy); cursor: pointer; }
+#l-found .pick:hover { border-color: var(--indigo); }
+#l-found .pick.on { border-color: var(--indigo); background: var(--lav); }
+.import-plan { margin-top: 26px; padding-top: 6px; border-top: 1px solid var(--line); }
+.imp-head { display: flex; margin: 24px 0 6px; font-size: 15px; }
+.imp-head + p { margin: 0 0 10px; }
+.imp-roots { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.import-plan .banner { margin-top: 24px; }
+.import-log li { display: block; font-size: 13.5px; padding: 8px 0; }
+.panel .bar { margin: 4px 0 18px; }
+@media (max-width: 700px) { .check-grid { grid-template-columns: 1fr; } }
+.coll-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
+.coll-head h2 { margin: 0; margin-right: auto; }
+.coll-row { list-style: none; margin: 0; padding: 0; display: grid; grid-auto-flow: column; grid-auto-columns: 128px; gap: 14px; overflow-x: auto; padding-bottom: 4px; }
+.coll-row li { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; }
+.coll-row img { width: 100%; aspect-ratio: 2 / 3; object-fit: cover; border-radius: var(--r-small); background: var(--lav); }
+.coll-row li.this img { outline: 3px solid var(--tomato); outline-offset: 2px; }
+.coll-row b { font-weight: 700; line-height: 1.25; }

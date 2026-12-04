@@ -37,7 +37,7 @@ function movieOut(m) {
     id: m.id, title: m.title, original_title: m.title, release_date: m.release_date, overview: blurb(m.title),
     tagline: 'A placeholder tagline.', runtime: m.runtime, vote_average: m.vote, popularity: 50,
     genres: m.genres.map((name, i) => ({ id: i, name })), production_companies: [{ name: 'Mock Pictures' }],
-    poster_path: `/poster-${slug(m.title)}.jpg`, backdrop_path: `/backdrop-${slug(m.title)}.jpg`, imdb_id: m.imdb || `tt${m.id}`,
+    poster_path: `/poster-${slug(m.title)}.jpg`, backdrop_path: `/backdrop-${slug(m.title)}.jpg`, imdb_id: m.imdb || `tt${m.id}`, belongs_to_collection: m.id === 1891 ? { id: 10, name: 'Star Wars Collection' } : null,
     credits: { cast: cast(m.title), crew: [{ job: 'Director', name: 'Dana Director', profile_path: null }] },
     release_dates: { results: [{ iso_3166_1: 'GB', release_dates: [
       { certification: m.cert, type: 3, release_date: `${m.release_date}T00:00:00.000Z` },
@@ -106,8 +106,14 @@ const server = http.createServer(async (req, res) => {
   }
   if (p.startsWith('/3/find/')) {
     const id = p.split('/').pop();
-    return json({ movie_results: movies.filter((x) => x.imdb === id).map(movieOut), tv_results: [] });
+    const src = url.searchParams.get('external_source');
+    if (src === 'tvdb_id') return json({ movie_results: [], tv_results: shows.filter((x) => x.id * 3 === Number(id)).map(tvOut) });
+    return json({ movie_results: movies.filter((x) => (x.imdb || `tt${x.id}`) === id).map(movieOut), tv_results: shows.filter((x) => `tt${x.id}` === id).map(tvOut) });
   }
+  // One collection (Star Wars-ish) and one list, for the Lists feature
+  if (p === '/3/search/collection') return json({ results: [{ id: 10, name: 'Star Wars Collection', poster_path: '/poster-star-wars.jpg' }] });
+  if (p === '/3/collection/10') return json({ id: 10, name: 'Star Wars Collection', parts: [1891, 999001].map((id) => movieOut(movies.find((x) => x.id === id))) });
+  if (p === '/3/list/8204859') return json({ id: 8204859, name: 'Mock list', total_pages: 1, items: [{ ...movieOut(movies.find((x) => x.id === 348)), media_type: 'movie' }, { ...tvOut(shows.find((x) => x.id === 2316)), media_type: 'tv' }] });
   if ((m = p.match(/^\/3\/movie\/(\d+)$/))) {
     const x = movies.find((y) => y.id === Number(m[1]));
     return x ? json(movieOut(x)) : json({}, 404);

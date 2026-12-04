@@ -352,6 +352,57 @@ const MIGRATIONS = [
            p.last_played, substr(p.last_played, 1, 10), 1
     FROM playstate p JOIN items i ON i.id = p.item_id WHERE p.played = 1 AND p.last_played IS NOT NULL;
   `,
+  // 9 — catching up with Sonarr/Radarr: release rules, delays, seeding, anime/daily shows, notifications, lists
+  `
+  ALTER TABLE quality_profiles ADD COLUMN min_movie_gb REAL;
+  ALTER TABLE quality_profiles ADD COLUMN min_episode_gb REAL;
+  ALTER TABLE quality_profiles ADD COLUMN min_score INTEGER;
+  ALTER TABLE download_clients ADD COLUMN seed_ratio REAL;
+  ALTER TABLE download_clients ADD COLUMN seed_minutes INTEGER;
+  ALTER TABLE wanted ADD COLUMN series_type TEXT NOT NULL DEFAULT 'standard';
+  ALTER TABLE wanted ADD COLUMN list_id INTEGER;
+  CREATE TABLE pending_releases (
+    id           INTEGER PRIMARY KEY,
+    wanted_id    INTEGER NOT NULL REFERENCES wanted(id) ON DELETE CASCADE,
+    episode_keys TEXT,
+    title        TEXT NOT NULL,
+    release      TEXT NOT NULL,
+    available_at TEXT NOT NULL,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE notifications (
+    id         INTEGER PRIMARY KEY,
+    name       TEXT NOT NULL,
+    type       TEXT NOT NULL,
+    config     TEXT NOT NULL DEFAULT '{}',
+    events     TEXT NOT NULL DEFAULT '[]',
+    enabled    INTEGER NOT NULL DEFAULT 1,
+    last_error TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE lists (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL,
+    type        TEXT NOT NULL,
+    source      TEXT NOT NULL,
+    library_id  INTEGER REFERENCES libraries(id) ON DELETE SET NULL,
+    tv_library_id INTEGER REFERENCES libraries(id) ON DELETE SET NULL,
+    profile_id  INTEGER REFERENCES quality_profiles(id) ON DELETE SET NULL,
+    monitor     TEXT NOT NULL DEFAULT 'all',
+    search      INTEGER NOT NULL DEFAULT 1,
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    last_sync   TEXT,
+    last_result TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE list_exclusions (
+    kind       TEXT NOT NULL,
+    tmdb_id    INTEGER NOT NULL,
+    title      TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (kind, tmdb_id)
+  );
+  `,
 ];
 
 export function openDatabase(dataDir) {

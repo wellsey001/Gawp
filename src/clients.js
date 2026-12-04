@@ -92,6 +92,8 @@ export class QBittorrent {
         error: status === 'failed' ? (t.state === 'missingFiles' ? 'Files are missing' : 'qBittorrent reports an error') : null,
         finished: t.progress >= 1 && status !== 'checking',
         torrent: true,
+        ratio: typeof t.ratio === 'number' ? t.ratio : null,
+        seedingSeconds: typeof t.seeding_time === 'number' ? t.seeding_time : null,
       };
     });
   }

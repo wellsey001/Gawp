@@ -13,6 +13,10 @@ import { directStream, ffmpegStream, findKeyframe, subtitleTracks, subtitleVtt, 
 import { registerDownloadRoutes } from './routes-downloads.js';
 import { registerAuthRoutes } from './routes-auth.js';
 import { registerWantedRoutes } from './routes-wanted.js';
+import { registerNotifyRoutes } from './routes-notify.js';
+import { registerListRoutes } from './routes-lists.js';
+import { registerImportArrRoutes } from './routes-arr.js';
+import { startLists } from './lists.js';
 import { startWanted, wantedStatus } from './wanted.js';
 import { registerPlaybackRoutes, playbackOptions, reportPlaying } from './routes-playback.js';
 import { detect, ACCEL_LABELS } from './hwaccel.js';
@@ -733,6 +737,9 @@ async function handleStream(req, res, fileId, kind, query) {
 registerDownloadRoutes({ route, db, ctx, HttpError });
 registerAuthRoutes({ route, db, HttpError });
 registerWantedRoutes({ route, db, ctx, HttpError });
+registerNotifyRoutes({ route, db, HttpError });
+registerListRoutes({ route, db, ctx, HttpError });
+registerImportArrRoutes({ route, db, ctx, HttpError });
 registerPlaybackRoutes({ route, db, ctx, HttpError });
 
 // Jellyfin-compatible API for Findroid, Swiftfin, Infuse and the Jellyfin TV apps
@@ -833,6 +840,7 @@ server.listen(PORT, HOST, () => {
   scheduleScans();
   startMonitor(ctx);
   startWanted(ctx);
+  startLists(ctx);
   jellyfin.startDiscovery();
   setTimeout(() => catchUp(db), 3000);
   detect({ vaapiDevice: getSetting(db, 'vaapi_device', null) }).then((d) => {

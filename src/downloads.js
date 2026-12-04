@@ -3,9 +3,11 @@ import { makeClient, mapPath, CLIENT_TYPES } from './clients.js';
 import { planImport, runImport, emptyRecycleBins } from './importer.js';
 import { requestScan } from './scanner.js';
 import { getSetting } from './db.js';
+import { notify } from './notify.js';
 
 export const clientHealth = new Map(); // id → { ok, error, version, checkedAt }
 /** Set by the wanted list: react to failed/imported downloads, and say which TMDB id a grab was for. */
+const stuckTold = new Set();
 export const hooks = { onFailed: null, onImported: null, tmdbFor: null };
 const connectors = new Map();          // id → connector (keeps qBittorrent's login cookie)
 let timer = null;
@@ -71,6 +73,31 @@ async function syncClient(ctx, client) {
           becameFinished ? 'pending' : becameFailed ? 'failed' : prev.import_status, it.finished ? new Date().toISOString() : null, prev.id);
       if (becameFailed) db.prepare('UPDATE downloads SET import_message = ?, import_attempts = 3 WHERE id = ?').run(`The download failed: ${it.error}`, prev.id);
     }
+  }
+  // Seeding rules: once imported, remove torrents that have seeded enough
+  if (client.seed_ratio || client.seed_minutes) {
+    for (const it of items) {
+      if (!it.torrent || !it.finished) continue;
+      const d = db.prepare("SELECT * FROM downloads WHERE client_id = ? AND remote_id = ? AND import_status = 'imported' AND status != 'removed'").get(client.id, it.id);
+      if (!d) continue;
+      const byRatio = client.seed_ratio && it.ratio != null && it.ratio >= client.seed_ratio;
+      const byTime = client.seed_minutes && it.seedingSeconds != null && it.seedingSeconds >= client.seed_minutes * 60;
+      if (!byRatio && !byTime) continue;
+      try {
+        await connectorFor(client).remove(it.id, true);
+        db.prepare("UPDATE downloads SET status = 'removed', updated_at = datetime('now') WHERE id = ?").run(d.id);
+        ctx.log(`Finished seeding "${it.name}" (${byRatio ? `ratio ${it.ratio.toFixed(2)}` : `${Math.round(it.seedingSeconds / 3600)} hours`}); removed it from ${client.name}`);
+      } catch (e) { ctx.log(`Couldn't remove "${it.name}" after seeding: ${e.message}`); }
+    }
+  }
+  // Stuck downloads: tell someone (once) if a grabbed one stalls for half an hour
+  for (const it of items) {
+    if (it.status !== 'stalled' || it.finished) continue;
+    const d = db.prepare(`SELECT d.*, w.title AS wtitle, w.kind AS wkind, g.wanted_id, g.episode_keys FROM downloads d LEFT JOIN grabs g ON g.id = d.grab_id LEFT JOIN wanted w ON w.id = g.wanted_id
+                          WHERE d.client_id = ? AND d.remote_id = ?`).get(client.id, it.id);
+    if (!d || stuckTold.has(d.id) || (Date.now() - Date.parse(`${(d.added_at || '').replace(' ', 'T')}Z`)) < 30 * 60_000) continue;
+    stuckTold.add(d.id);
+    notify(ctx, 'stuck', { title: d.wtitle || it.name, kind: d.wkind, release: it.name, reason: `${Math.round((it.progress || 0) * 100)}% done, no peers`, episodes: d.episode_keys ? JSON.parse(d.episode_keys) : null, wantedId: d.wanted_id });
   }
   // Gone from the client: removed by hand, or cleared after we imported it.
   for (const d of db.prepare("SELECT id, remote_id, import_status FROM downloads WHERE client_id = ? AND status != 'removed'").all(client.id)) {

@@ -1,5 +1,6 @@
 // Fetches metadata from TMDB and writes it onto items.
 import { Tmdb, TmdbError, pickBest } from './tmdb.js';
+import { episodeList, byAbsolute, byDate } from './numbering.js';
 import { getSetting, tx, sortTitle } from './db.js';
 import { scanState } from './scanner.js';
 
@@ -189,6 +190,7 @@ export async function refreshSeries(db, tmdb, item) {
       }
     });
   }
+  await renumber(db, tmdb, d, item).catch(() => {});
   db.prepare("UPDATE items SET match_status = 'matched' WHERE series_id = ? AND type IN ('season','episode') AND match_status = 'pending'").run(item.id);
   return true;
 }
@@ -217,4 +219,48 @@ export async function identify(db, item, tmdbId) {
     return refreshSeries(db, tmdb, fresh);
   }
   return refreshMovie(db, tmdb, fresh);
+}
+
+/**
+ * Files named by date (daily shows) or by absolute number (anime) don't fit TMDB's seasons straight away.
+ * Move those episodes to the season and episode TMDB uses, then fill in their details.
+ */
+async function renumber(db, tmdb, d, series) {
+  const tmdbSeasons = new Set((d.seasons || []).map((s) => s.season_number));
+  const loose = db.prepare(`SELECT e.*, s.season_number AS sn FROM items e JOIN items s ON s.id = e.parent_id
+                            WHERE e.series_id = ? AND e.type = 'episode' AND e.match_status IN ('unmatched', 'pending')`).all(series.id)
+    .filter((e) => e.match_status === 'unmatched' || !tmdbSeasons.has(e.sn));
+  if (!loose.length) return;
+  const list = await episodeList(tmdb, d.id, d);
+  const seasonCache = new Map();
+  for (const ep of loose) {
+    let parsed = {};
+    try { parsed = JSON.parse(ep.parsed || '{}'); } catch { /* old rows */ }
+    const date = parsed.airDate || (ep.episode_number == null ? ep.air_date : null);
+    const hit = date ? (byDate(list, date).length === 1 ? byDate(list, date)[0] : null)
+      : byAbsolute(list, parsed.absolute ?? ep.episode_number);
+    if (!hit) continue;
+    let s = db.prepare("SELECT id FROM items WHERE series_id = ? AND type = 'season' AND season_number = ?").get(series.id, hit.season);
+    if (!s) {
+      s = { id: Number(db.prepare(`INSERT INTO items (library_id, type, parent_id, series_id, title, sort_title, season_number, match_status)
+                                   VALUES (?, 'season', ?, ?, ?, ?, ?, 'matched')`).run(series.library_id, series.id, series.id, `Season ${hit.season}`, String(hit.season).padStart(4, '0'), hit.season).lastInsertRowid) };
+    }
+    const already = db.prepare("SELECT id FROM items WHERE series_id = ? AND type = 'episode' AND season_number = ? AND episode_number = ? AND id != ?").get(series.id, hit.season, hit.episode, ep.id);
+    let target = ep.id;
+    if (already) {
+      db.prepare('UPDATE OR IGNORE file_items SET item_id = ? WHERE item_id = ?').run(already.id, ep.id);
+      db.prepare('DELETE FROM items WHERE id = ?').run(ep.id);
+      target = already.id;
+    } else {
+      db.prepare('UPDATE items SET parent_id = ?, season_number = ?, episode_number = ?, sort_title = ? WHERE id = ?').run(s.id, hit.season, hit.episode, String(hit.episode).padStart(5, '0'), ep.id);
+    }
+    if (!seasonCache.has(hit.season)) seasonCache.set(hit.season, await tmdb.season(d.id, hit.season).catch(() => null));
+    const e = seasonCache.get(hit.season)?.episodes?.find((x) => x.episode_number === hit.episode);
+    if (e) {
+      db.prepare(`UPDATE items SET title = ?, overview = ?, still = ?, air_date = ?, runtime = COALESCE(?, runtime), rating = ?, tmdb_id = ?, match_status = 'matched', updated_at = datetime('now') WHERE id = ?`)
+        .run(e.name || `Episode ${hit.episode}`, e.overview || null, tmdbImg(e.still_path), e.air_date || null, e.runtime || null, e.vote_average || null, e.id, target);
+    }
+  }
+  // Seasons left with nothing in them (the made-up "2026" season of a daily show, say)
+  db.prepare(`DELETE FROM items WHERE series_id = ? AND type = 'season' AND NOT EXISTS (SELECT 1 FROM items e WHERE e.parent_id = items.id)`).run(series.id);
 }

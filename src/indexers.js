@@ -154,8 +154,22 @@ export class Indexer {
   }
 
   /** Search for an episode (or a whole season when episode is null). */
-  async searchEpisode({ title, tvdbId, tmdbId, season, episode }) {
+  async searchEpisode({ title, tvdbId, tmdbId, season, episode, airDate = null, absolute = null }) {
     const cat = this.cats('tv');
+    if (airDate) {
+      // Daily shows: Newznab/Torznab take the year as the season and "MM/DD" as the episode
+      const [y, mo, d] = airDate.split('-');
+      const p = { t: 'tvsearch', cat, season: y, ep: `${mo}/${d}` };
+      const byId = tvdbId && this.supports('tv-search', 'tvdbid') ? await this.search({ ...p, tvdbid: tvdbId }).catch(() => []) : [];
+      const byText = await this.search({ t: 'search', q: `${title} ${y} ${mo} ${d}`, cat }).catch(() => []);
+      return [...byId, ...byText];
+    }
+    if (absolute) {
+      // Anime: releases are usually named "Show - 105", so search for that as well as the season/episode
+      const std = await this.searchEpisode({ title, tvdbId, tmdbId, season, episode }).catch(() => []);
+      const abs = await this.search({ t: 'search', q: `${title} ${String(absolute).padStart(2, '0')}`, cat }).catch(() => []);
+      return [...std, ...abs];
+    }
     const p = { t: 'tvsearch', cat, season, ep: episode ?? undefined };
     if (tvdbId && this.supports('tv-search', 'tvdbid')) return this.search({ ...p, tvdbid: tvdbId });
     if (tmdbId && this.supports('tv-search', 'tmdbid')) return this.search({ ...p, tmdbid: tmdbId });
