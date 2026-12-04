@@ -13,11 +13,12 @@ import { directStream, ffmpegStream, findKeyframe, subtitleTracks, subtitleVtt, 
 import { registerDownloadRoutes } from './routes-downloads.js';
 import { registerAuthRoutes } from './routes-auth.js';
 import { registerWantedRoutes } from './routes-wanted.js';
-import { startWanted } from './wanted.js';
+import { startWanted, wantedStatus } from './wanted.js';
 import { registerPlaybackRoutes, playbackOptions, reportPlaying } from './routes-playback.js';
 import { detect, ACCEL_LABELS } from './hwaccel.js';
 import { als, uid, currentUser, userFromRequest } from './auth.js';
 import { createJellyfin } from './jellyfin.js';
+import { registerHomeRoutes } from './routes-home.js';
 import { startMonitor } from './downloads.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -38,7 +39,7 @@ const ctx = { db, log };
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
+  '.svg': 'image/svg+xml', '.ttf': 'font/ttf', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
   '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json',
 };
 
@@ -236,7 +237,45 @@ function itemDetail(item) {
   }
   if (out.seasons) withState(out.seasons);
   if (out.episodes) withState(out.episodes);
+  out.favourite = !!db.prepare('SELECT 1 FROM favourites WHERE user_id = ? AND item_id = ?').get(uid(), item.id);
+  out.household = household(item);
+  // Is Gawp getting this (or new episodes of it)? Shows the profile, and on seasons the episodes still to come.
+  const tmdb = item.type === 'movie' || item.type === 'series' ? item.tmdb_id : item.type === 'season' ? db.prepare('SELECT tmdb_id FROM items WHERE id = ?').get(item.series_id)?.tmdb_id : null;
+  const w = tmdb ? db.prepare('SELECT * FROM wanted WHERE kind = ? AND tmdb_id = ?').get(item.type === 'movie' ? 'movie' : 'series', tmdb) : null;
+  if (w) {
+    const st = wantedStatus(db, w, { withEpisodes: item.type === 'season' });
+    out.wanted = { id: w.id, monitor: w.monitor, status: st.status, profile: st.profile?.name || null, nextAirDate: st.nextAirDate || null, have: st.have || null };
+    if (item.type === 'season') {
+      const inLibrary = new Set(out.episodes.map((e) => e.episodeNumber));
+      out.missing = st.episodes.filter((e) => e.season === item.season_number && !inLibrary.has(e.episode) && e.status !== 'downloaded' && e.status !== 'upgrade')
+        .map((e) => ({ episodeNumber: e.episode, title: e.title, airDate: e.air_date, status: e.status }));
+    }
+  }
   return out;
+}
+
+/** Who else in the house has watched this (only shown when there's more than one account). */
+function household(item) {
+  const users = db.prepare('SELECT id, username FROM users ORDER BY id').all();
+  if (users.length < 2) return null;
+  return users.map((u) => {
+    const name = u.id === uid() ? 'You' : u.username;
+    if (item.type === 'movie' || item.type === 'episode') {
+      const p = db.prepare('SELECT * FROM playstate WHERE user_id = ? AND item_id = ?').get(u.id, item.id);
+      if (p?.played && p.play_count > 1) return { name, state: `Watched ${p.play_count} times` };
+      if (p?.played) return { name, state: 'Watched' };
+      if (p?.position > 0 && p.duration) return { name, state: `${Math.round((p.position / p.duration) * 100)}% through` };
+      return { name, state: 'Not yet' };
+    }
+    if (item.type === 'series' || item.type === 'season') {
+      const col = item.type === 'series' ? 'series_id' : 'parent_id';
+      const r = db.prepare(`SELECT COUNT(*) AS total, SUM(COALESCE(p.played, 0)) AS played FROM items e LEFT JOIN playstate p ON p.item_id = e.id AND p.user_id = ?
+                            WHERE e.${col} = ? AND e.type = 'episode'`).get(u.id, item.id);
+      const played = r.played || 0;
+      return { name, state: !played ? 'Not started' : played === r.total ? 'Seen it all' : `${played} of ${r.total} episodes` };
+    }
+    return { name, state: '' };
+  });
 }
 
 function filesFor(itemId) {
@@ -411,6 +450,7 @@ const SORTS = {
   added: 'added_at DESC, id DESC',
   year: 'year DESC, sort_title ASC',
   rating: 'rating DESC NULLS LAST, sort_title ASC',
+  length: 'runtime IS NULL, runtime ASC, sort_title ASC',
 };
 
 route('GET', '/api/items', ({ query }) => {
@@ -424,6 +464,11 @@ route('GET', '/api/items', ({ query }) => {
   if (query.get('unplayed') === '1') where.push(`(CASE WHEN type = 'series'
       THEN EXISTS (SELECT 1 FROM items e LEFT JOIN playstate p ON p.item_id = e.id AND p.user_id = ${uid()} WHERE e.series_id = items.id AND e.type = 'episode' AND COALESCE(p.played, 0) = 0)
       ELSE NOT EXISTS (SELECT 1 FROM playstate p WHERE p.user_id = ${uid()} AND p.item_id = items.id AND p.played = 1) END)`);
+  if (query.get('inprogress') === '1') where.push(`(CASE WHEN type = 'series'
+      THEN EXISTS (SELECT 1 FROM items e JOIN playstate p ON p.item_id = e.id AND p.user_id = ${uid()} WHERE e.series_id = items.id AND (p.played = 1 OR p.position > 0))
+        AND EXISTS (SELECT 1 FROM items e LEFT JOIN playstate p ON p.item_id = e.id AND p.user_id = ${uid()} WHERE e.series_id = items.id AND e.type = 'episode' AND COALESCE(p.played, 0) = 0)
+      ELSE EXISTS (SELECT 1 FROM playstate p WHERE p.user_id = ${uid()} AND p.item_id = items.id AND p.position > 0 AND p.played = 0) END)`);
+  if (query.get('favourites') === '1') where.push(`EXISTS (SELECT 1 FROM favourites f WHERE f.user_id = ${uid()} AND f.item_id = items.id)`);
   const sort = SORTS[query.get('sort')] || SORTS.title;
   const limit = Math.min(500, Number(query.get('limit')) || 200);
   const offset = Number(query.get('offset')) || 0;
@@ -434,12 +479,46 @@ route('GET', '/api/items', ({ query }) => {
   return { total, items };
 }, 'member');
 
+route('GET', '/api/libraries/:id/stats', ({ params }) => {
+  const lib = db.prepare('SELECT * FROM libraries WHERE id = ?').get(Number(params.id));
+  if (!lib) throw new HttpError(404, 'Not found');
+  const files = db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS size FROM media_files WHERE library_id = ?').get(lib.id);
+  const uhd = db.prepare(`SELECT COUNT(DISTINCT fi.item_id) AS n FROM media_files f JOIN file_items fi ON fi.file_id = f.id
+                          WHERE f.library_id = ? AND (CAST(json_extract(f.probe, '$.video.width') AS INTEGER) >= 3200 OR CAST(json_extract(f.probe, '$.video.height') AS INTEGER) >= 2000)`).get(lib.id).n;
+  const top = lib.type === 'movies' ? "type = 'movie'" : "type = 'series'";
+  const count = (extra) => db.prepare(`SELECT COUNT(*) AS n FROM items WHERE library_id = ? AND ${top} AND ${extra}`).get(lib.id).n;
+  const u = uid();
+  return {
+    size: files.size, files: files.n, uhd,
+    counts: {
+      all: count('1'),
+      unwatched: lib.type === 'movies'
+        ? count(`NOT EXISTS (SELECT 1 FROM playstate p WHERE p.user_id = ${u} AND p.item_id = items.id AND p.played = 1)`)
+        : count(`EXISTS (SELECT 1 FROM items e LEFT JOIN playstate p ON p.item_id = e.id AND p.user_id = ${u} WHERE e.series_id = items.id AND e.type = 'episode' AND COALESCE(p.played, 0) = 0)`),
+      inprogress: lib.type === 'movies'
+        ? count(`EXISTS (SELECT 1 FROM playstate p WHERE p.user_id = ${u} AND p.item_id = items.id AND p.position > 0 AND p.played = 0)`)
+        : count(`EXISTS (SELECT 1 FROM items e JOIN playstate p ON p.item_id = e.id AND p.user_id = ${u} WHERE e.series_id = items.id AND (p.played = 1 OR p.position > 0))
+                 AND EXISTS (SELECT 1 FROM items e LEFT JOIN playstate p ON p.item_id = e.id AND p.user_id = ${u} WHERE e.series_id = items.id AND e.type = 'episode' AND COALESCE(p.played, 0) = 0)`),
+      favourites: count(`EXISTS (SELECT 1 FROM favourites f WHERE f.user_id = ${u} AND f.item_id = items.id)`),
+    },
+  };
+}, 'member');
+
+route('POST', '/api/items/:id/favourite', ({ params, body }) => {
+  const item = getItem(params.id);
+  if (body.favourite === false) db.prepare('DELETE FROM favourites WHERE user_id = ? AND item_id = ?').run(uid(), item.id);
+  else db.prepare('INSERT OR IGNORE INTO favourites (user_id, item_id) VALUES (?, ?)').run(uid(), item.id);
+  return { favourite: body.favourite !== false };
+}, 'member');
+
 route('GET', '/api/genres', ({ query }) => {
   const lib = query.get('library');
   return db.prepare(`SELECT value AS genre, COUNT(*) AS count FROM items, json_each(items.genres)
                      WHERE items.type IN ('movie','series') ${lib ? 'AND items.library_id = ?' : ''} GROUP BY value ORDER BY value`)
     .all(...(lib ? [Number(lib)] : []));
 }, 'member');
+
+const home = registerHomeRoutes({ route, db, HttpError, card, withState, imageUrl, seriesNextUp, uid, currentUser });
 
 route('GET', '/api/home', () => {
   const libs = db.prepare('SELECT * FROM libraries ORDER BY id').all();
@@ -482,7 +561,7 @@ route('GET', '/api/home', () => {
   }
   const featured = db.prepare(`SELECT * FROM items WHERE type IN ('movie','series') AND backdrop IS NOT NULL AND overview IS NOT NULL
                                ORDER BY added_at DESC LIMIT 8`).all().map((i) => ({ ...card(i), overview: i.overview, logo: imageUrl(i, 'logo'), genres: parseJson(i.genres, []) }));
-  return { featured, rows };
+  return { featured, rows, widgets: home.widgets() };
 }, 'member');
 
 route('GET', '/api/items/:id', ({ params }) => itemDetail(getItem(params.id)), 'member');
@@ -544,9 +623,28 @@ function progressItem(id) {
 }
 
 /** Save where someone is in a film or episode. Shared with the Jellyfin API. */
+const lastReport = new Map(); // "user:item" → { pos, at }, to count real watching time
+
+/** Add the time between two progress reports to today's total (ignores jumps from seeking). */
+function logWatchTime(item, position) {
+  const key = `${uid()}:${item.id}`;
+  const prev = lastReport.get(key);
+  const now = Date.now();
+  lastReport.set(key, { pos: position, at: now });
+  if (lastReport.size > 2000) lastReport.delete(lastReport.keys().next().value);
+  if (!prev) return;
+  const delta = position - prev.pos;
+  const wall = (now - prev.at) / 1000;
+  if (delta <= 0 || delta > wall * 2.5 + 5 || delta > 600) return;
+  const day = new Date().toISOString().slice(0, 10);
+  db.prepare(`INSERT INTO watch_days (user_id, day, seconds) VALUES (?, ?, ?)
+              ON CONFLICT(user_id, day) DO UPDATE SET seconds = seconds + excluded.seconds`).run(uid(), day, Math.round(delta));
+}
+
 function saveProgress(item, positionSecs, durationSecs) {
   const position = Math.max(0, Number(positionSecs) || 0);
   const duration = Number(durationSecs) || null;
+  logWatchTime(item, position);
   const prev = getState(item.id);
   let played = prev?.played || 0;
   let playCount = prev?.play_count || 0;

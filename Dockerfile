@@ -11,6 +11,11 @@ RUN set -eux; \
     apt-get update; \
     # Fall back to Debian's own FFmpeg if Jellyfin's isn't published for this architecture.
     apt-get install -y --no-install-recommends jellyfin-ffmpeg7 || apt-get install -y --no-install-recommends ffmpeg; \
+    # Figtree (SIL Open Font License), served by Gawp itself so the web app never calls out to Google
+    mkdir -p /app/web/fonts; \
+    (curl -fsSL -o /app/web/fonts/Figtree.ttf "https://github.com/google/fonts/raw/main/ofl/figtree/Figtree%5Bwght%5D.ttf" \
+      && curl -fsSL -o /app/web/fonts/Figtree-OFL.txt "https://github.com/google/fonts/raw/main/ofl/figtree/OFL.txt") \
+      || echo "Couldn't fetch Figtree; the web app will use the system font"; \
     apt-get purge -y --auto-remove curl gnupg; \
     rm -rf /var/lib/apt/lists/*; \
     (/usr/lib/jellyfin-ffmpeg/ffmpeg -version || ffmpeg -version) | head -1

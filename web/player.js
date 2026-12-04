@@ -289,12 +289,17 @@ export async function openPlayer(root, itemId, params) {
   // preferences
   const prefAudioLang = store.get('audioLang', null);
   const prefSubLang = store.get('subLang', null); // null = off
-  const audioPick = (prefAudioLang && file.audio.find((a) => a.language && a.language.startsWith(prefAudioLang.slice(0, 2)))) || file.audio.find((a) => a.default) || file.audio[0];
+  // A choice made on the film's page (?audio=2&sub=i3 or sub=off) wins over remembered preferences.
+  const askedAudio = params.has('audio') ? file.audio.find((a) => String(a.index) === params.get('audio')) : null;
+  const audioPick = askedAudio || (prefAudioLang && file.audio.find((a) => a.language && a.language.startsWith(prefAudioLang.slice(0, 2)))) || file.audio.find((a) => a.default) || file.audio[0];
   const subs = file.subtitles.filter((s) => s.kind !== 'unknown');
   const audioLang = audioPick?.language?.slice(0, 2);
   let subPick = null;
-  if (prefSubLang) subPick = subs.find((s) => (s.language || '').startsWith(prefSubLang) && s.kind === 'text' && !s.forced) || subs.find((s) => (s.language || '').startsWith(prefSubLang) && s.kind === 'text');
-  if (!subPick) subPick = subs.find((s) => s.forced && s.kind === 'text' && (!audioLang || (s.language || '').startsWith(audioLang))) || null;
+  if (params.has('sub')) subPick = subs.find((s) => s.key === params.get('sub')) || null;
+  else {
+    if (prefSubLang) subPick = subs.find((s) => (s.language || '').startsWith(prefSubLang) && s.kind === 'text' && !s.forced) || subs.find((s) => (s.language || '').startsWith(prefSubLang) && s.kind === 'text');
+    if (!subPick) subPick = subs.find((s) => s.forced && s.kind === 'text' && (!audioLang || (s.language || '').startsWith(audioLang))) || null;
+  }
 
   const settings = await api('/settings').catch(() => ({}));
   const playId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;

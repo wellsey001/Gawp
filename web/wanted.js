@@ -106,7 +106,11 @@ async function addDialog(r) {
 export async function wantedPage(params) {
   const { app, api, esc, icon } = h;
   const filter = params.get('filter') || '';
-  const data = await api(`/wanted${filter ? `?filter=${filter}` : ''}`);
+  const week = params.get('week') || '';
+  const [data, cal] = await Promise.all([api(`/wanted${filter ? `?filter=${filter}` : ''}`), api(`/calendar${week ? `?start=${week}` : ''}`)]);
+  const shift = (days) => { const d = new Date(`${cal.start}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
+  const range = `${new Date(`${cal.start}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })} to ${new Date(`${shift(6)}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })}`;
+  const weekHref = (start) => { const p = new URLSearchParams(params); if (start) p.set('week', start); else p.delete('week'); return `#/wanted${p.toString() ? `?${p}` : ''}`; };
   const row = (w) => {
     const sub = w.kind === 'movie'
       ? [w.year, w.status === 'unreleased' && w.releaseDate ? `Out ${longDay(w.releaseDate)}` : null, w.have ? `Have ${w.have}` : null].filter(Boolean)
@@ -122,15 +126,21 @@ export async function wantedPage(params) {
     <div class="page-head"><h1 class="page-title">Wanted</h1>
       <div class="actions" style="margin:0">${isAdmin() ? `<button class="btn" id="rss">${icon('refresh')}Check for new releases</button>` : ''}
       ${data.canAdd ? `<a class="btn primary" href="#/discover">${icon('plus')}${isAdmin() ? 'Add' : 'Request'} something</a>` : ''}</div></div>
-    <div class="toolbar"><div class="segmented" role="group" aria-label="Show">
-      ${[['', 'Everything'], ['missing', 'Missing'], ['downloading', 'Downloading']].map(([k, l]) => `<button data-f="${k}" aria-pressed="${filter === k}">${l}</button>`).join('')}</div></div>
+    <section class="w big" aria-label="Calendar">
+      <div class="w-head"><h2>${esc(range)}</h2>
+        <div style="display:flex;gap:6px"><a class="btn small" href="${weekHref(shift(-7))}" aria-label="Previous week">‹</a><a class="btn small" href="${weekHref('')}">This week</a><a class="btn small" href="${weekHref(shift(7))}" aria-label="Next week">›</a></div></div>
+      ${h.weekBlock(cal.days, { big: true, max: 6 })}${h.weekKey}
+    </section>
     <div class="wanted-cols">
-      <section>${data.items.length ? `<ul class="want-list">${data.items.map(row).join('')}</ul>`
+      <section class="w big"><div class="w-head"><h2>Still looking for</h2></div>
+      <div class="toolbar"><div class="segmented" role="group" aria-label="Show">
+      ${[['', 'Everything'], ['missing', 'Missing'], ['downloading', 'Downloading']].map(([k, l]) => `<button data-f="${k}" aria-pressed="${filter === k}">${l}</button>`).join('')}</div></div>
+      ${data.items.length ? `<ul class="want-list">${data.items.map(row).join('')}</ul>`
         : `<div class="empty"><div class="bars" aria-hidden="true"></div><h1>${filter ? 'Nothing here' : 'Nothing wanted yet'}</h1><p>${filter ? 'Try “Everything”.' : 'Find a film or show and Gawp will fetch it when it’s available.'}</p>${!filter && data.canAdd ? '<a class="btn primary" href="#/discover">Find something</a>' : ''}</div>`}</section>
       ${data.upcoming.length ? `<aside class="upcoming"><h2>Coming up</h2><ul>${data.upcoming.map((u) => `<li><a href="#/wanted/${u.wantedId}">
         <span class="up-date">${esc(day(u.date))}</span><b>${esc(u.title)}</b><span class="muted small">${esc(u.detail)}</span></a></li>`).join('')}</ul></aside>` : ''}
     </div></div>`;
-  app.querySelectorAll('[data-f]').forEach((b) => b.addEventListener('click', () => { location.hash = `#/wanted${b.dataset.f ? `?filter=${b.dataset.f}` : ''}`; }));
+  app.querySelectorAll('[data-f]').forEach((b) => b.addEventListener('click', () => { const p = new URLSearchParams(params); if (b.dataset.f) p.set('filter', b.dataset.f); else p.delete('filter'); location.hash = `#/wanted${p.toString() ? `?${p}` : ''}`; }));
   app.querySelector('#rss')?.addEventListener('click', async (e) => {
     e.currentTarget.disabled = true;
     try { const r = await api('/wanted/rss', { method: 'POST' }); h.toast(r.grabbed ? `Grabbed ${r.grabbed} new release${r.grabbed === 1 ? '' : 's'}` : 'Nothing new that you want'); wantedPage(params); }
@@ -156,46 +166,43 @@ export async function wantedItemPage(id, params) {
     ${admin ? `<button class="btn ghost small" data-find-ep="${e.episode}" aria-label="Find releases for episode ${e.episode}">${icon('search')}</button>` : ''}
   </li>`).join('');
 
-  app.innerHTML = `<section class="detail-hero">
-      <div class="hero-bg">${w.backdrop ? `<img src="${esc(w.backdrop)}" alt="">` : ''}</div>
-      <div class="detail-top">
-        <div class="poster"><div class="poster-art">${w.poster ? `<img src="${esc(w.poster)}" alt="">` : `<div class="placeholder">${esc(w.title)}</div>`}</div></div>
+  app.innerHTML = `<div class="page"><a class="crumbs" href="#/wanted">‹ Wanted</a><div class="widgets">
+    <section class="w big dark span-12">
+      <div class="detail-head">
+        <div class="poster-art" style="flex-basis:160px">${w.poster ? `<img src="${esc(w.poster)}" alt="">` : `<div class="placeholder">${esc(w.title)}</div>`}</div>
         <div class="detail-info">
-          <a class="crumbs" href="#/wanted">Wanted</a>
           <h1>${esc(w.title)}</h1>
-          <div class="facts" style="margin-top:12px">${w.year ? `<span>${w.year}</span>` : ''}${pill(w.status)}${w.have ? `<span>Have ${esc(w.have)}</span>` : ''}
+          <div class="facts">${w.year ? `<span>${w.year}</span>` : ''}${pill(w.status)}${w.have ? `<span>Have ${esc(w.have)}</span>` : ''}
             ${w.kind === 'movie' && w.releaseDate ? `<span>${w.status === 'unreleased' ? 'Out at home' : 'Released'} ${longDay(w.releaseDate)}</span>` : ''}
             ${w.summary ? `<span>${w.summary.downloaded} of ${w.summary.aired || w.summary.monitored} episodes</span>` : ''}${w.seriesStatus ? `<span>${esc(w.seriesStatus)}</span>` : ''}</div>
-        </div>
-      </div>
-    </section>
-    <section class="section" style="margin-top:6px">
       ${w.overview ? `<p class="overview">${esc(w.overview)}</p>` : ''}
       <div class="actions">
         ${admin ? `<button class="btn primary" id="auto">${icon('search')}Search now</button>${w.kind === 'movie' ? `<button class="btn" id="find">Pick a release</button>` : ''}` : ''}
         ${w.itemId ? `<a class="btn" href="#/item/${w.itemId}">${icon('play')}Open in library</a>` : ''}
         ${admin ? `<button class="btn ghost" id="refresh">${icon('refresh')}Refresh</button><button class="btn ghost danger" id="remove">Stop wanting</button>` : ''}
       </div>
-      ${w.addedBy ? `<p class="muted small">Added by ${esc(w.addedBy)}${w.searchedAt ? `. Last searched ${esc(new Date(`${w.searchedAt.replace(' ', 'T')}Z`).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}` : ''}.</p>` : ''}
+      ${w.addedBy ? `<p class="resume-line" style="margin:0">Added by ${esc(w.addedBy)}${w.searchedAt ? `. Last searched ${esc(new Date(`${w.searchedAt.replace(' ', 'T')}Z`).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}` : ''}.</p>` : ''}
+        </div>
+      </div>
     </section>
-    ${admin ? `<section class="section"><div class="form-row three">
+    ${admin ? `<section class="w span-12"><div class="form-row three">
       <div class="field"><label for="w-prof">Quality</label><select class="input" id="w-prof">${profiles.map((p) => `<option value="${p.id}" ${p.id === w.profileId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div>
       <div class="field"><label for="w-mon">${w.kind === 'movie' ? 'Watching for it' : 'Get'}</label><select class="input" id="w-mon">${(w.kind === 'movie' ? [['all', 'Yes'], ['none', 'No, just keep it listed']] : Object.entries(MONITOR)).map(([k, v]) => `<option value="${k}" ${k === w.monitor ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
       <div class="field"><label for="w-lib">Library</label><select class="input" id="w-lib">${libs.filter((l) => l.type === (w.kind === 'movie' ? 'movies' : 'tv')).map((l) => `<option value="${l.id}" ${l.id === w.libraryId ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></div>
     </div></section>` : ''}
-    ${w.kind === 'series' ? `<section class="section"><h2>Episodes</h2>
+    ${w.kind === 'series' ? `<section class="w big span-12"><h2 style="margin-bottom:12px">Episodes</h2>
       ${seasons.length > 1 ? `<nav class="season-tabs">${seasons.map((s) => `<a href="#/wanted/${w.id}?season=${s}" ${s === current ? 'aria-current="page"' : ''}>${s === 0 ? 'Specials' : `Season ${s}`}</a>`).join('')}</nav>` : ''}
       ${admin ? `<div class="season-actions"><button class="btn small" id="find-season">${icon('search')}Find a season pack</button>
         <button class="btn ghost small" id="mon-all">Get all of season ${current}</button><button class="btn ghost small" id="mon-none">Skip season ${current}</button></div>` : ''}
       <ul class="ep-list">${episodeRows()}</ul></section>` : ''}
-    ${w.grabs.length || w.blocklist.length ? `<section class="section"><h2>History</h2><ul class="log">
+    ${w.grabs.length || w.blocklist.length ? `<section class="w span-12"><h2 style="margin-bottom:8px">History</h2><ul class="log">
       ${w.grabs.map((g) => `<li><span class="dl-status ${g.status === 'imported' ? 's-imported' : g.status === 'failed' ? 's-failed' : 's-downloading'}">${g.status === 'imported' ? 'Imported' : g.status === 'failed' ? 'Failed' : 'Grabbed'}</span>
         <div><b>${esc(g.title)}</b><span class="muted small">${[g.quality, gb(g.size), g.indexer, g.message].filter(Boolean).map(esc).join(', ')}</span></div>
         <span class="muted small">${esc(ageOf(`${g.at.replace(' ', 'T')}Z`))}</span></li>`).join('')}
       ${w.blocklist.map((b) => `<li><span class="dl-status s-failed">Blocked</span><div><b>${esc(b.title)}</b><span class="muted small">${esc(b.reason || '')}</span></div>
         ${admin ? `<button class="btn ghost small" data-unblock="${b.id}">Unblock</button>` : ''}</li>`).join('')}
     </ul></section>` : ''}
-    <div style="height:40px"></div>`;
+    </div></div>`;
 
   if (!admin) return;
   const reload = () => wantedItemPage(id, params);

@@ -234,6 +234,7 @@ src/
   probe.js     ffprobe summary (codecs, HDR, audio and subtitle tracks)
   db.js        SQLite schema and migrations (Node's built-in node:sqlite)
   jellyfin.js  Jellyfin-compatible API for phone and TV apps, plus local discovery
+  routes-home.js  home page widgets and the week calendar
 web/           single-page UI, no build step
 test/          unit tests, fake TMDB / indexer / download clients, Jellyfin app replay
 ```

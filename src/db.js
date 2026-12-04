@@ -313,6 +313,15 @@ const MIGRATIONS = [
     PRIMARY KEY (user_id, item_id)
   );
   `,
+  // 7 — how long each person watched each day, for the home page
+  `
+  CREATE TABLE watch_days (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    day     TEXT NOT NULL,
+    seconds INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, day)
+  );
+  `,
 ];
 
 export function openDatabase(dataDir) {

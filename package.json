@@ -1,6 +1,6 @@
 {
   "name": "gawp",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Self-hosted media server with everything built in",
   "type": "module",
   "private": true,
