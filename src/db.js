@@ -322,6 +322,36 @@ const MIGRATIONS = [
     PRIMARY KEY (user_id, day)
   );
   `,
+  // 8 — achievements and the leaderboard: every real finish, badges earned, and a way to stay off the board
+  `
+  CREATE TABLE watch_events (
+    id         INTEGER PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    item_id    INTEGER REFERENCES items(id) ON DELETE SET NULL,
+    item_type  TEXT,
+    series_id  INTEGER,
+    label      TEXT,
+    at         TEXT NOT NULL DEFAULT (datetime('now')),
+    local_day  TEXT,
+    local_hour INTEGER,
+    backfilled INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX watch_events_user ON watch_events(user_id, at);
+  CREATE TABLE achievements (
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    key         TEXT NOT NULL,
+    tier        INTEGER NOT NULL,
+    unlocked_at TEXT NOT NULL DEFAULT (datetime('now')),
+    seen        INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, key, tier)
+  );
+  ALTER TABLE users ADD COLUMN leaderboard_hidden INTEGER NOT NULL DEFAULT 0;
+  INSERT INTO watch_events (user_id, item_id, item_type, series_id, label, at, local_day, backfilled)
+    SELECT p.user_id, p.item_id, i.type, i.series_id,
+           CASE WHEN i.type = 'episode' THEN (SELECT s.title FROM items s WHERE s.id = i.series_id) || ' S' || i.season_number || ' E' || i.episode_number ELSE i.title END,
+           p.last_played, substr(p.last_played, 1, 10), 1
+    FROM playstate p JOIN items i ON i.id = p.item_id WHERE p.played = 1 AND p.last_played IS NOT NULL;
+  `,
 ];
 
 export function openDatabase(dataDir) {

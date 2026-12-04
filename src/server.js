@@ -19,6 +19,7 @@ import { detect, ACCEL_LABELS } from './hwaccel.js';
 import { als, uid, currentUser, userFromRequest } from './auth.js';
 import { createJellyfin } from './jellyfin.js';
 import { registerHomeRoutes } from './routes-home.js';
+import { registerAchievementRoutes, recordFinish, maybeEvaluate, catchUp } from './achievements.js';
 import { startMonitor } from './downloads.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -518,6 +519,8 @@ route('GET', '/api/genres', ({ query }) => {
     .all(...(lib ? [Number(lib)] : []));
 }, 'member');
 
+registerAchievementRoutes({ route, db, HttpError, uid, currentUser, imageUrl });
+
 const home = registerHomeRoutes({ route, db, HttpError, card, withState, imageUrl, seriesNextUp, uid, currentUser });
 
 route('GET', '/api/home', () => {
@@ -636,9 +639,10 @@ function logWatchTime(item, position) {
   const delta = position - prev.pos;
   const wall = (now - prev.at) / 1000;
   if (delta <= 0 || delta > wall * 2.5 + 5 || delta > 600) return;
-  const day = new Date().toISOString().slice(0, 10);
+  const day = new Date().toLocaleDateString('en-CA'); // the server's own time zone (TZ)
   db.prepare(`INSERT INTO watch_days (user_id, day, seconds) VALUES (?, ?, ?)
               ON CONFLICT(user_id, day) DO UPDATE SET seconds = seconds + excluded.seconds`).run(uid(), day, Math.round(delta));
+  maybeEvaluate(db, uid());
 }
 
 function saveProgress(item, positionSecs, durationSecs) {
@@ -652,7 +656,10 @@ function saveProgress(item, positionSecs, durationSecs) {
   const finished = duration && position / duration >= 0.9; // credits usually start around here
   if (finished) {
     const alreadyCounted = prev?.played && !(prev.position > 0);
-    if (!alreadyCounted) playCount += 1;
+    if (!alreadyCounted) {
+      playCount += 1;
+      recordFinish(db, uid(), item); // counts towards achievements and shows in the feed
+    }
     played = 1;
     pos = 0;
   } else if (position < 20) {
@@ -827,6 +834,7 @@ server.listen(PORT, HOST, () => {
   startMonitor(ctx);
   startWanted(ctx);
   jellyfin.startDiscovery();
+  setTimeout(() => catchUp(db), 3000);
   detect({ vaapiDevice: getSetting(db, 'vaapi_device', null) }).then((d) => {
     log(`Conversion: ${ACCEL_LABELS[d.best]} (${d.version}). NVIDIA: ${d.nvenc.ok ? 'working' : d.nvenc.error}. VA-API: ${d.vaapi.ok ? `working${d.vaapi.lowPower ? ', low-power' : ''}` : d.vaapi.error}`);
   }).catch((e) => log(`Hardware detection failed: ${e.message}`));

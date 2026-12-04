@@ -100,7 +100,7 @@ export function registerHomeRoutes({ route, db, HttpError, card, withState, imag
     });
 
     // Time watched over the last 7 days
-    const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(); d.setUTCDate(d.getUTCDate() - 6 + i); return isoDay(d); });
+    const days = Array.from({ length: 7 }, (_, i) => new Date(Date.now() - (6 - i) * 86400_000).toLocaleDateString('en-CA'));
     const logged = new Map(db.prepare('SELECT day, seconds FROM watch_days WHERE user_id = ? AND day >= ?').all(uid(), days[0]).map((r) => [r.day, r.seconds]));
     const watched = { total: 0, days: days.map((day) => ({ day, seconds: logged.get(day) || 0 })) };
     watched.total = watched.days.reduce((a, d) => a + d.seconds, 0);

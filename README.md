@@ -200,6 +200,14 @@ Not supported through apps: music, live TV, collections, SyncPlay, Quick Connect
 node test/jellyfin-replay.js http://localhost:8420 yourname yourpassword
 ```
 
+## Leaderboard and badges
+
+Everyone in the house gets a leaderboard (this week, this month, all time, ranked by hours watched) and a feed of what people have finished and which badges they've earned. Home shows this week's top four and the latest goings-on.
+
+Badges come in Bronze, Silver, Gold and Platinum where they have levels: Square Eyes (hours watched), Film Buff, Telly Addict, Binge Merchant (episodes of one show in a day), Night Owl (finished after 1am), Early Doors (before 8am), Streaker (days in a row), Couch Potato (hours in one day), Completionist and Box Set Bandit (whole series), Time Traveller (films from different decades), Rewind (the same film three times), Brave, Belly Laughs, Big Softie and Clever Clogs (horror, comedy, romance, documentaries) and Curator (things you added on Wanted that someone else watched).
+
+Only real watching counts: getting to the credits in the browser or a Jellyfin app. "Mark as watched" doesn't. Times use the container's time zone, so set `TZ` (the Unraid template does). Anyone can turn off "Show me on the leaderboard" in their account; they still earn badges but nobody else sees what they watch.
+
 ## How files are recognised
 
 Gawp works best with the layouts Radarr, Sonarr and Jellyfin already use, but it copes with scene names too.
@@ -235,6 +243,7 @@ src/
   db.js        SQLite schema and migrations (Node's built-in node:sqlite)
   jellyfin.js  Jellyfin-compatible API for phone and TV apps, plus local discovery
   routes-home.js  home page widgets and the week calendar
+  achievements.js  badges, the leaderboard and the activity feed
 web/           single-page UI, no build step
 test/          unit tests, fake TMDB / indexer / download clients, Jellyfin app replay
 ```

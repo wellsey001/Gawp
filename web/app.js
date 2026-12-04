@@ -4,6 +4,7 @@ import { setup as setupDownloads, downloadsPage, importPage, stopDownloads, clie
 import { setup as setupAccount, authScreen, accountPanel, usersPanel, signOut } from './account.js';
 import { setup as setupActivity, activityPage, stopActivity, playbackPanel } from './activity.js';
 import { setup as setupApps, appsPanel } from './apps.js';
+import { setup as setupFun, leaderboardPage, achievementsPage, homeBoard, checkUnlocks, leaderboardToggle, trophyIcon } from './fun.js';
 import { setup as setupWanted, discoverPage, wantedPage, wantedItemPage, indexersPanel, profilesPanel, requestsPanel } from './wanted.js';
 const app = document.getElementById('app');
 const nav = document.getElementById('nav');
@@ -57,6 +58,7 @@ const ICONS = {
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>',
   restart: '<path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4.5h4.5"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  trophy: trophyIcon,
   heart: '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z"/>',
 };
 const icon = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -127,6 +129,7 @@ function renderNav() {
   nav.innerHTML = `<li><a href="#/"${here(route === '/')}>${icon('home')}<span>Home</span></a></li>`
     + libraries.map((l) => `<li><a href="#/library/${l.id}"${here(route === `/library/${l.id}` || route.startsWith(`/library/${l.id}?`))}>${icon(l.type)}<span>${esc(l.name)}</span></a></li>`).join('')
     + `<li><a href="#/wanted"${here(route.startsWith('/wanted') || route.startsWith('/discover'))}>${icon('wanted')}<span>Wanted</span></a></li>`
+    + `<li><a href="#/leaderboard"${here(route.startsWith('/leaderboard') || route.startsWith('/achievements'))}>${icon('trophy')}<span>Leaderboard</span></a></li>`
     + `<li class="nav-mobile"><a href="#/search"${here(route.startsWith('/search'))}>${icon('search')}<span>Search</span></a></li>`
     + (admin ? `<li class="nav-admin"><a href="#/activity"${here(route.startsWith('/activity'))}>${icon('activity')}<span>Now playing</span></a></li>` : '')
     + (admin && (dlSummary.clients || dlSummary.active || dlSummary.attention) ? `<li class="nav-admin"><a href="#/downloads"${here(route.startsWith('/downloads') || route.startsWith('/import'))}>${icon('download')}<span>Downloads</span>
@@ -292,12 +295,13 @@ async function homePage() {
   app.innerHTML = `<div class="page">
     <div class="page-head"><h1 class="page-title">${hello}, ${esc(me.username)}</h1></div>
     ${keyBanner}
-    <div class="widgets">${upNext}${week}${downloads}${watched}${added}</div>
+    <div class="widgets">${upNext}${week}${downloads}${watched}${added}<div class="span-12" id="board-row" style="display:contents"></div></div>
     ${rows.map((row) => `<section class="shelf">
       <div class="shelf-head"><h2 class="row-title">${esc(row.title)}</h2>${row.libraryId ? `<a href="#/library/${row.libraryId}">See all</a>` : ''}</div>
       <div class="rail${row.wide ? ' wide' : ''}">${row.items.map((i) => posterCard(i, { wide: row.wide, play: row.play })).join('')}</div>
     </section>`).join('')}
   </div>`;
+  homeBoard().then((html) => { const el = app.querySelector('#board-row'); if (el) el.outerHTML = html; }).catch(() => {});
 }
 
 async function libraryPage(id, params) {
@@ -722,8 +726,9 @@ function folderPicker(start) {
 
 async function settingsPage() {
   if (me.role !== 'admin') {
-    app.innerHTML = '<div class="page settings"><h1 class="page-title">Your account</h1><section class="panel" id="account-panel"></section><section class="panel" id="apps-panel"></section></div>';
+    app.innerHTML = '<div class="page settings"><h1 class="page-title">Your account</h1><section class="panel" id="account-panel"></section><section class="panel" id="lb-panel"></section><section class="panel" id="apps-panel"></section></div>';
     accountPanel(app.querySelector('#account-panel'), me);
+    leaderboardToggle(app.querySelector('#lb-panel')).catch(() => {});
     appsPanel(app.querySelector('#apps-panel'), me).catch((err) => { app.querySelector('#apps-panel').textContent = err.message; });
     return;
   }
@@ -788,6 +793,7 @@ async function settingsPage() {
     </section>
     <section class="panel" id="users-panel"></section>
     <section class="panel" id="account-panel"></section>
+    <section class="panel" id="lb-panel"></section>
   </div>`;
 
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
@@ -808,6 +814,7 @@ async function settingsPage() {
     if (params.get('section') === 'apps') app.querySelector('#apps-panel').scrollIntoView({ block: 'start' });
   }).catch((err) => { app.querySelector('#apps-panel').textContent = err.message; });
   accountPanel(app.querySelector('#account-panel'), me);
+  leaderboardToggle(app.querySelector('#lb-panel')).catch(() => {});
 
   const chosen = app.querySelector('#chosen');
   const drawChosen = () => {
@@ -884,6 +891,8 @@ async function router({ quiet = false } = {}) {
     else if ((m = pathPart.match(/^\/library\/(\d+)$/))) await libraryPage(m[1], params);
     else if ((m = pathPart.match(/^\/item\/(\d+)$/))) await itemPage(m[1], params);
     else if (pathPart === '/search') await searchPage(params);
+    else if (pathPart === '/leaderboard') await leaderboardPage(params);
+    else if (pathPart === '/achievements') await achievementsPage(params);
     else if (pathPart === '/settings') await settingsPage();
     else if (pathPart === '/downloads') await downloadsPage();
     else if (pathPart === '/discover') await discoverPage(params);
@@ -898,6 +907,7 @@ async function router({ quiet = false } = {}) {
       pageCleanup = () => { document.body.classList.remove('playing'); done(); };
     }
     else app.innerHTML = '<div class="page"><h1 class="page-title">Page not found</h1><p><a class="btn" href="#/">Go home</a></p></div>';
+    if (!pathPart.startsWith('/play/')) checkUnlocks();
   } catch (err) {
     document.body.classList.remove('playing');
     app.innerHTML = `<div class="page"><div class="empty"><h1>Couldn't load this page</h1><p>${esc(err.message)}</p><button class="btn" onclick="location.reload()">Try again</button></div></div>`;
@@ -920,6 +930,8 @@ window.addEventListener('gawp:signedout', () => { if (me) location.reload(); });
   setupWanted(helpers);
   setupActivity(helpers);
   setupApps(helpers);
+  setupFun(helpers);
+  setInterval(checkUnlocks, 90_000);
   let state;
   try { state = await api('/auth/state'); } catch { state = { setupNeeded: false, user: null }; }
   me = state.user || await authScreen(state);
